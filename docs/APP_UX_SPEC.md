@@ -4,6 +4,8 @@ Status: Core implementation delivered; manual accessibility review remains
 
 Date: 2026-10-06
 
+2026-11-22 review: [UX continuity opportunities and follow-up packets](UX_CONTINUITY_REVIEW.md) assesses the current app after UX11, with prioritized UX12–UX18 recommendations, acceptance criteria, and a separate implementation tracker. These are proposals, not shipped changes. The model-default setting has since gained acknowledged editing; the historical UX08b deferral below describes the broader settings scope.
+
 2026-10-21 extension: [Audio improvement and retranscription](AUDIO_IMPROVEMENT.md) defines the new per-entry recovery flow, preservation contracts, AR01–AR04 packet status, verification evidence, and deferred work.
 
 Scope: The complete DictaWhisper product, including the browser workspace, capture, processing, organization, maintenance, setup, CLI, HTTP, and MCP.
