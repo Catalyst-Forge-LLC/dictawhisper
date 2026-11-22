@@ -12,6 +12,8 @@
   let tagUndo=null, tagTimer, tagBusy=false;
   import NoteCard from './NoteCard.svelte';
   import LibraryRail from './LibraryRail.svelte';
+  import DateNavigation from './DateNavigation.svelte';
+  import { MONTHS, calendarDayLabel, selectedCalendarDay } from '../calendar.js';
   import EntryListPane from './EntryListPane.svelte';
   import PendingEntry from './PendingEntry.svelte';
   import EntryReader from './EntryReader.svelte';
@@ -28,21 +30,6 @@
   let handledIntent=0, reconcilingPending=false, reconciledVersion='', pendingItem=null;
   export let noteFilter = 'all';
 
-  const MONTHS = [
-    'January',
-    'February',
-    'March',
-    'April',
-    'May',
-    'June',
-    'July',
-    'August',
-    'September',
-    'October',
-    'November',
-    'December',
-  ];
-
   let selectedFile = '';
   let noteCache = {};
   let noteList;
@@ -50,7 +37,6 @@
   let searchInput;
   let detailHeading;
   let filterButton;
-  let expandedYears = {};
   let restoringReader = false;
   let readerState = { tab: 'transcript', scroll: 0, time: 0 };
   let session = createWorkspaceSession();
@@ -493,7 +479,8 @@
   $: activeStatuses = scope.mayDos === 'any' ? [] : scope.mayDos;
   $: optionalFilters = Boolean(mayDoFilter || mayDoStatuses.length || filterYear || selectedTags.length || since || until || starredOnly || noteFilter === 'unreadable' || folderFilter);
   $: viewLabel = { library: 'Library', starred: 'Starred', maydos: 'MayDos', attention: 'Needs attention' }[libraryView];
-  $: statusLine = viewLabel + (filterYear ? ' · ' + filterYear + (filterMonth ? ' · ' + MONTHS[Number(filterMonth) - 1] : '') : '') + ' · ' +
+  $: calendarDay = selectedCalendarDay(since, until);
+  $: statusLine = viewLabel + (calendarDay ? ' · ' + calendarDayLabel(calendarDay) : filterYear ? ' · ' + filterYear + (filterMonth ? ' · ' + MONTHS[Number(filterMonth) - 1] : '') : '') + ' · ' +
     (requestBusy || browseBusy || !indexReady ? 'Updating entries…' : committedKey !== searchKey ? 'Could not update entries · previous results shown' : entryPage ? (entryPage.countKind === 'ranked' ? visibleItems.length + ' shown from ' + entryPage.total + ' ranked results · maximum ' + entryPage.candidateLimit : visibleItems.length + ' of ' + entryPage.total + ' entries') : 'Loading entries…');
 
   $: selectedActivity = activityItems.find(item=>item.jsonFile===selectedFile) || (pendingItem?.jsonFile===selectedFile ? pendingItem : null);
@@ -504,8 +491,8 @@
   function setDates(date) {
     filterYear = date.year; filterMonth = date.month; since = date.since; until = date.until;
   }
-  function jumpYear(year, month = '') {
-    setDates(chooseCalendarDate(year, month)); if (window.innerWidth < 1200) navigationOpen = false;
+  function jumpDate(date) {
+    setDates(date); if (window.innerWidth < 1200) navigationOpen = false;
     if (compactMedia?.matches) void tick().then(() => (selectedFile ? detailHeading : searchInput)?.focus({ preventScroll: true }));
   }
   function toggleMayDoStatus(status) {
@@ -945,23 +932,7 @@
     </details>
   {/if}
       <p class="dw-eyebrow date-heading">Dates</p>
-      <nav class="date-nav" aria-label="Browse by date">
-        {#each yearCounts as row}
-          <div class="date-year">
-            <div class="year-row">
-              <button class="year-chevron" aria-label={`Show months in ${row.year}`} aria-expanded={Boolean(expandedYears[row.year])} on:click={() => (expandedYears = { ...expandedYears, [row.year]: !expandedYears[row.year] })}>{expandedYears[row.year] ? '▾' : '▸'}</button>
-              <button class:is-active={filterYear === row.year} on:click={() => jumpYear(row.year)}>{row.year}<span class="dw-chip-count">{row.count}</span></button>
-            </div>
-            {#if expandedYears[row.year] || filterYear === row.year}
-              <div class="year-months">
-                {#each MONTHS as month, index}
-                  <button class:is-active={filterYear === row.year && filterMonth === String(index + 1).padStart(2, '0')} on:click={() => jumpYear(row.year, String(index + 1).padStart(2, '0'))}>{month}</button>
-                {/each}
-              </div>
-            {/if}
-          </div>
-        {/each}
-      </nav>
+      <DateNavigation years={yearCounts} year={filterYear} month={filterMonth} {since} {until} on:select={event => jumpDate(event.detail)} />
 
 
 
@@ -996,8 +967,12 @@
           {#each mayDoStatuses as status}<button class="dw-chip is-active" aria-label={`Remove ${status} status filter`} on:click={() => { mayDoStatuses = mayDoStatuses.filter(value => value !== status); }}>{status} ×</button>{/each}
           {#if filterYear}<button class="dw-chip is-active" aria-label="Remove date filter" on:click={() => setDates(chooseCalendarDate(''))}>{filterYear}{filterMonth ? ' · ' + MONTHS[Number(filterMonth) - 1] : ''} ×</button>{/if}
           {#each selectedTags as tag}<button class="dw-chip is-active" aria-label={'Remove tag ' + tag} on:click={() => toggleTag(tag)}>{tag} ×</button>{/each}
-          {#if since}<button class="dw-chip is-active" on:click={() => (since = '')}>From {since} ×</button>{/if}
-          {#if until}<button class="dw-chip is-active" on:click={() => (until = '')}>To {until} ×</button>{/if}
+          {#if calendarDay}
+            <button class="dw-chip is-active" aria-label="Remove day filter" on:click={() => setDates(chooseCalendarDate(''))}>{calendarDayLabel(calendarDay)} ×</button>
+          {:else}
+            {#if since}<button class="dw-chip is-active" on:click={() => (since = '')}>From {since} ×</button>{/if}
+            {#if until}<button class="dw-chip is-active" on:click={() => (until = '')}>To {until} ×</button>{/if}
+          {/if}
           {#if starredOnly}<button class="dw-chip is-active" on:click={() => (starredOnly = false)}>Starred ×</button>{/if}
           {#if noteFilter === 'unreadable'}<button class="dw-chip is-active" on:click={() => (noteFilter = 'all')}>Unreadable audio ×</button>{/if}
           {#if folderFilter}<button class="dw-chip is-active" on:click={() => (folderFilter = '')}>{folderFilter} ×</button>{/if}
@@ -1117,21 +1092,17 @@
   .transcriptions { height: 100%; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: stretch; }
   .library-body { display: flex; flex-direction: column; gap: 0.65rem; }
   .library-links { display: flex; flex-direction: column; gap: 0.2rem; }
-  .library-links button, .date-nav button { display: flex; align-items: center; justify-content: space-between; width: 100%; border: 0; border-radius: 0.5rem; padding: 0.5rem 0.65rem; background: transparent; color: var(--dw-text-muted); font: inherit; font-size: 0.875rem; cursor: pointer; text-align: left; }
-  .library-links button:hover, .date-nav button:hover { background: var(--dw-bg-hover); color: var(--dw-text); }
-  .library-links button.is-active, .date-nav button.is-active { background: rgb(245 158 11 / 0.12); color: var(--dw-accent-bright); }
+  .library-links button { display: flex; align-items: center; justify-content: space-between; width: 100%; border: 0; border-radius: 0.5rem; padding: 0.5rem 0.65rem; background: transparent; color: var(--dw-text-muted); font: inherit; font-size: 0.875rem; cursor: pointer; text-align: left; }
+  .library-links button:hover { background: var(--dw-bg-hover); color: var(--dw-text); }
+  .library-links button.is-active { background: rgb(245 158 11 / 0.12); color: var(--dw-accent-bright); }
   .library-links button { justify-content: flex-start; gap: 10px; min-height: 44px; }
   .library-links .nav-label { flex: 1; }
   .library-links .nav-count { font-size: 0.75rem; font-variant-numeric: tabular-nums; }
   .date-heading { margin-top: 0.6rem; }
   summary { cursor: pointer; padding: 0.5rem 0; color: var(--dw-text); font-size: 0.875rem; }
-  .year-row { display: flex; align-items: center; }
-  .date-nav .year-chevron { width: 2rem; flex-shrink: 0; padding: 0.5rem; }
-  .year-months { padding-left: 1rem; }
   .outside-results { font-size: 0.8125rem; padding: 0.5rem; border-bottom: 1px solid var(--dw-border); }
   .maydo-filters { display: flex; flex-wrap: wrap; gap: 0.5rem; border: 1px solid var(--dw-border); border-radius: 0.5rem; padding: 0.5rem; max-width: 100%; }
   .maydo-filters legend, .maydo-filters label { font-size: 0.8125rem; }
-  .date-nav button { padding-left: 1.1rem; font-size: 0.8125rem; }
   .tags-card { border-top: 1px solid var(--dw-border); padding-top: 0.35rem; }
   .tag-search { margin: 0.25rem 0 0.65rem; padding: 0.45rem 0.6rem; font-size: 0.8125rem; }
   .tags-head { display: none; }
@@ -1157,7 +1128,7 @@
   .entry-workspace.with-detail { grid-template-columns: 360px minmax(440px, 1fr); }
   .status-line { flex-basis: 100%; }
   .sort-label { margin-left: auto; }
-  @media (min-width: 1200px) { .transcriptions.rail-open { grid-template-columns: 200px minmax(0, 1fr); } }
+  @media (min-width: 1200px) { .transcriptions.rail-open { grid-template-columns: 220px minmax(0, 1fr); } }
   @media (min-width: 960px) and (max-width: 1199px) { .entry-workspace.with-detail { grid-template-columns: 320px minmax(0, 1fr); } }
   @media (max-width: 959px), (pointer: coarse) { .outside-results button, .dw-error button { min-height: 44px; } }
   @media (max-width: 959px) {

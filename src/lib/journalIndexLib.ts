@@ -15,6 +15,11 @@ export type SearchMode = 'lex' | 'semantic' | 'hybrid';
 export type SearchSort = 'recent' | 'oldest' | 'relevance';
 export type IndexFolder = 'active' | 'unfiled' | 'holding';
 
+export type CalendarYear = {
+  year: string; count: number;
+  months: { month: string; count: number; days: { day: string; count: number }[] }[];
+};
+
 export type IndexSearchHit = {
   entryId?: string;
   jsonFile: string;
@@ -468,15 +473,23 @@ export class JournalIndex {
     return { upserted, removed };
   }
 
-  years(): { year: string; count: number }[] {
-    return (
-      this.db
-        .prepare(
-          `SELECT year, COUNT(*) AS count FROM notes WHERE folder = 'journal' AND year != ''
-         GROUP BY year ORDER BY year DESC`,
-        )
-        .all() as { year: string; count: number | bigint }[]
-    ).map((row) => ({ year: String(row.year), count: Number(row.count) }));
+  years(): CalendarYear[] {
+    // Aggregate the entire index, never a loaded result page or full sidecar bodies.
+    // Keep the existing year scope and indexed-date semantics for older recordings.
+    const rows = this.db.prepare(`SELECT year, month, day, COUNT(*) AS count FROM notes
+      WHERE folder = 'journal' AND year != '' GROUP BY year, month, day
+      ORDER BY year DESC, month, day`).all() as { year: string; month: string; day: string; count: number | bigint }[];
+    const years = new Map<string, CalendarYear>();
+    for (const row of rows) {
+      if (!years.has(row.year)) years.set(row.year, { year: row.year, count: 0, months: [] });
+      const year = years.get(row.year)!;
+      let month = year.months.find(item => item.month === row.month);
+      if (!month) { month = { month: row.month, count: 0, days: [] }; year.months.push(month); }
+      const count = Number(row.count);
+      year.count += count; month.count += count;
+      month.days.push({ day: row.day, count });
+    }
+    return [...years.values()];
   }
 
   findJsonFile(file: string): string | null {
