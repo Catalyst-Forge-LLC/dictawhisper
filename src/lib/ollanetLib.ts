@@ -1,4 +1,4 @@
-import { loadConfig as loadOllanetConfig, lookupAlias, resolveTarget, runPrompt, type HostTarget } from 'ollanet';
+import { discoverHosts, loadConfig as loadOllanetConfig, lookupAlias, resolveHost, resolveTarget, runPrompt, type HostTarget } from 'ollanet';
 import { config } from '../config.ts';
 import { parseJSON } from './jsonLib.ts';
 
@@ -47,8 +47,22 @@ export function configuredMachine(machine: string): string {
 /** Resolve a machine name the way cleanup's runPrompt does: ollanet alias first, then resolveTarget. */
 export async function resolveOllanetMachine(machine: string): Promise<HostTarget> {
   const app = await loadOllanetConfig();
-  const alias = lookupAlias(app, machine);
-  return resolveTarget(alias?.machine || machine, app);
+  const name = lookupAlias(app, machine)?.machine || machine;
+  try {
+    return await resolveTarget(name, app);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/Unknown machine/i.test(message)) throw error;
+    // ollanet hides Tailscale peers marked offline. The Mac often still has an IP.
+    const { hosts } = await discoverHosts({
+      hosts: app.hosts,
+      discovery: app.discovery,
+      includeOffline: true,
+    });
+    const host = resolveHost(hosts, name);
+    console.log(`[ollanet] ${name} is marked offline; using ${host.ip}`);
+    return host;
+  }
 }
 
 function httpBase(ip: string, port: number): string {
