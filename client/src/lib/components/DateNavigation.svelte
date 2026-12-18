@@ -10,6 +10,10 @@
   export let since = '';
   export let until = '';
   const dispatch = createEventDispatcher();
+  const newestFirstMonths = MONTHS.map((name, index) => ({
+    name,
+    number: String(index + 1).padStart(2, '0'),
+  })).reverse();
   const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   let expandedYears = {};
   let expandedMonths = {};
@@ -61,8 +65,7 @@
       </div>
       {#if expandedYears[row.year]}
         <div id={`months-${row.year}`}>
-          {#each MONTHS as name, index}
-            {@const number = String(index + 1).padStart(2, '0')}
+          {#each newestFirstMonths as { name, number } (number)}
             {@const key = `${row.year}-${number}`}
             {@const totals = row.months?.find(item => item.month === number)}
             <div class="date-row month-row">
