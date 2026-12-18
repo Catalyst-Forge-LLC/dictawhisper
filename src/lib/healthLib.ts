@@ -1,13 +1,12 @@
 import { spawnSync } from 'child_process';
 import fs from 'fs';
 import net from 'net';
-import { ollamaBaseUrl, ollamaTags } from 'ollanet';
 import { configPath, type DictaConfig } from '../config.ts';
 import { apiListenHost, discoverTailscale, inboxUrls } from './tailscaleLib.ts';
 import { getWhisperWorkerStatus, resolveWhisperModel } from './whisperLib.ts';
 import { getJournalIndex, openJournalIndex } from './journalIndexLib.ts';
 import { resolveEmbedClient, type EmbedResolution } from './journalEmbedLib.ts';
-import { configuredMachine, resolveOllanetMachine } from './ollanetLib.ts';
+import { configuredMachine, modelNameListed, resolveCleanupTarget } from './ollanetLib.ts';
 import { barkAvailability, barkPaths } from './barkLib.ts';
 
 export type HealthLevel = 'ok' | 'warn' | 'fail';
@@ -47,6 +46,7 @@ const LIVE_CACHE_MS = 30_000;
 const PYTHON_PROBE_MS = 45_000;
 const OLLANET_RESOLVE_MS = 12_000;
 const OLLANET_TAGS_MS = 8_000;
+const CLEANUP_PROBE_MS = 12_000;
 
 let liveCache: { at: number; report: HealthReport } | null = null;
 
@@ -104,37 +104,28 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   });
 }
 
-function modelListed(tags: { name: string }[], model: string): boolean {
-  const want = model.trim().toLowerCase();
-  return tags.some((tag) => {
-    const name = tag.name.toLowerCase();
-    return name === want || name.startsWith(`${want}:`) || name.startsWith(`${want}-`);
-  });
-}
-
 async function probeOllanet(
   machine: string,
   model: string
 ): Promise<{ reachable: boolean; message: string; level: HealthLevel }> {
   try {
-    const host = await withTimeout(
-      resolveOllanetMachine(machine),
-      OLLANET_RESOLVE_MS,
+    const target = await withTimeout(
+      resolveCleanupTarget(machine, model),
+      OLLANET_RESOLVE_MS + CLEANUP_PROBE_MS,
       `timed out resolving ${machine}`
     );
-    const baseUrl = ollamaBaseUrl(host);
-    const tags = await ollamaTags(baseUrl, OLLANET_TAGS_MS);
-    if (model && !modelListed(tags, model)) {
+    if (model && !modelNameListed(target.models, model)) {
       return {
         reachable: true,
         level: 'warn',
-        message: `ollanet ${machine} is up; model ${model} not in /api/tags`,
+        message: `ollanet ${machine} is up; model ${model} not served on :${target.port}`,
       };
     }
+    const via = target.backend === 'openai' ? ` on :${target.port}` : '';
     return {
       reachable: true,
       level: 'ok',
-      message: `ollanet ${machine} / ${model} (${tags.length} models)`,
+      message: `ollanet ${machine} / ${model}${via} (${target.models.length} models)`,
     };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);

@@ -4,6 +4,39 @@ import { parseJSON } from './jsonLib.ts';
 
 const DEFAULT_RETRIES = 3;
 const BACKOFF_MS = [2_000, 8_000, 20_000];
+const PROBE_MS = 2_500;
+/** oMLX and other OpenAI-compatible servers. Ollama's port is separate. */
+const OPENAI_PORTS = [8000, 8080, 1234];
+
+export type CleanupBackend = 'ollama' | 'openai';
+
+export type CleanupProbe = {
+  port: number;
+  backend: CleanupBackend;
+  models: string[];
+};
+
+export type CleanupTarget = CleanupProbe & {
+  baseUrl: string;
+  machine: string;
+  ip: string;
+};
+
+export function modelNameListed(models: string[], model: string): boolean {
+  const want = model.trim().toLowerCase();
+  if (!want) return true;
+  return models.some((name) => {
+    const listed = name.toLowerCase();
+    return listed === want || listed.startsWith(`${want}:`) || want.startsWith(`${listed}:`);
+  });
+}
+
+/** Ollama wins when it is up and has the model. Otherwise the OpenAI-compatible server that has it. */
+export function selectCleanupProbe(hits: CleanupProbe[], model: string, ollamaPort: number): CleanupProbe | null {
+  const ollama = hits.find((hit) => hit.backend === 'ollama' && hit.port === ollamaPort);
+  if (ollama && modelNameListed(ollama.models, model)) return ollama;
+  return hits.find((hit) => hit.backend === 'openai' && modelNameListed(hit.models, model)) ?? null;
+}
 
 /** `ollanet.machine` as set, or '' when empty or still the example placeholder. */
 export function configuredMachine(machine: string): string {
@@ -16,6 +49,88 @@ export async function resolveOllanetMachine(machine: string): Promise<HostTarget
   const app = await loadOllanetConfig();
   const alias = lookupAlias(app, machine);
   return resolveTarget(alias?.machine || machine, app);
+}
+
+function httpBase(ip: string, port: number): string {
+  const host = ip.includes(':') ? `[${ip}]` : ip;
+  return `http://${host}:${port}`;
+}
+
+async function readJson(url: string, timeoutMs: number): Promise<unknown | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) return null;
+    return await response.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function ollamaModelNames(body: unknown): string[] | null {
+  if (!body || typeof body !== 'object') return null;
+  const models = (body as { models?: unknown }).models;
+  if (!Array.isArray(models)) return null;
+  const names = models
+    .map((item) => (item && typeof item === 'object' ? (item as { name?: unknown }).name : ''))
+    .filter((name): name is string => typeof name === 'string' && name.trim().length > 0);
+  return names;
+}
+
+function openAIModelNames(body: unknown): string[] | null {
+  if (!body || typeof body !== 'object') return null;
+  const data = (body as { data?: unknown }).data;
+  if (!Array.isArray(data)) return null;
+  const names = data
+    .map((item) => (item && typeof item === 'object' ? (item as { id?: unknown }).id : ''))
+    .filter((name): name is string => typeof name === 'string' && name.trim().length > 0);
+  return names.length ? names : null;
+}
+
+async function probeCleanupPorts(host: HostTarget): Promise<CleanupProbe[]> {
+  const hits: CleanupProbe[] = [];
+  const ollamaBody = await readJson(`${httpBase(host.ip, host.port)}/api/tags`, PROBE_MS);
+  const ollamaNames = ollamaModelNames(ollamaBody);
+  if (ollamaNames) hits.push({ port: host.port, backend: 'ollama', models: ollamaNames });
+
+  for (const port of OPENAI_PORTS) {
+    if (port === host.port && ollamaNames) continue;
+    const body = await readJson(`${httpBase(host.ip, port)}/v1/models`, PROBE_MS);
+    const names = openAIModelNames(body);
+    if (names) hits.push({ port, backend: 'openai', models: names });
+  }
+  return hits;
+}
+
+/**
+ * The installed ollanet resolves a machine to Ollama's port. When that port is
+ * down and omlx (or another OpenAI-compatible server) is serving the model on
+ * the same machine, use that instead.
+ */
+export async function resolveCleanupTarget(machine: string, model: string): Promise<CleanupTarget> {
+  const host = await resolveOllanetMachine(machine);
+  const hits = await probeCleanupPorts(host);
+  const picked = selectCleanupProbe(hits, model, host.port);
+  if (!picked) {
+    const tried = [host.port, ...OPENAI_PORTS.filter((port) => port !== host.port)].map((port) => `:${port}`).join(', ');
+    throw new Error(
+      `${machine} (${host.ip}) has no server for ${model || 'cleanup'} (tried ${tried})`,
+    );
+  }
+  if (picked.backend === 'openai') {
+    console.log(
+      `[ollanet] ${machine} Ollama :${host.port} is not serving ${model}; using ${host.ip}:${picked.port}`,
+    );
+  }
+  return {
+    ...picked,
+    baseUrl: httpBase(host.ip, picked.port),
+    machine,
+    ip: host.ip,
+  };
 }
 
 export async function cleanWithOllanet(
@@ -43,10 +158,123 @@ export async function cleanWithOllanet(
   throw lastError;
 }
 
+async function openAICompletion(
+  target: CleanupTarget,
+  prompt: string,
+  format: Record<string, unknown> | undefined,
+): Promise<{ content: string; thinking: string }> {
+  const timeoutMs = Number(process.env.OLLAMA_PROMPT_TIMEOUT_MS) || 900_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const body: Record<string, unknown> = {
+    model: config.ollanet.cleanModel,
+    messages: [{ role: 'user', content: prompt }],
+    stream: true,
+  };
+  if (format) {
+    body.response_format = {
+      type: 'json_schema',
+      json_schema: { name: 'response', schema: format },
+    };
+  }
+  try {
+    const response = await fetch(`${target.baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => '')).trim().slice(0, 300);
+      const error = new Error(
+        `OpenAI-compatible HTTP ${response.status}${detail ? `: ${detail}` : ''}`.trim(),
+      );
+      if (response.status === 400 && format) {
+        console.warn(`[ollanet] ${target.baseUrl} rejected json_schema; retrying without it`);
+        return openAICompletion(target, prompt, undefined);
+      }
+      throw error;
+    }
+    return readOpenAIStream(response);
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new Error(`cleanup timed out after ${timeoutMs}ms (${target.baseUrl})`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readOpenAIStream(response: Response): Promise<{ content: string; thinking: string }> {
+  if (!response.body) throw new Error('no response body from OpenAI-compatible server');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let content = '';
+  let thinking = '';
+  const take = (payload: string) => {
+    if (!payload || payload === '[DONE]') return;
+    const parsed = JSON.parse(payload) as {
+      error?: { message?: string } | string;
+      choices?: Array<{ delta?: { content?: string; reasoning_content?: string; reasoning?: string } }>;
+    };
+    if (parsed.error) {
+      const message = typeof parsed.error === 'string' ? parsed.error : parsed.error.message;
+      throw new Error(message || 'OpenAI-compatible request failed');
+    }
+    const delta = parsed.choices?.[0]?.delta;
+    content += delta?.content || '';
+    thinking += delta?.reasoning_content || delta?.reasoning || '';
+  };
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) continue;
+      take(trimmed.slice(5).trim());
+    }
+  }
+  if (buffer.trim().startsWith('data:')) take(buffer.trim().slice(5).trim());
+  return { content, thinking };
+}
+
+async function cleanWithOpenAI(
+  target: CleanupTarget,
+  prompt: string,
+  format: Record<string, unknown>,
+): Promise<{ completion: any; thinking: string | null; meta: Record<string, unknown> }> {
+  const { content, thinking } = await openAICompletion(target, prompt, format);
+  let completion: any = content;
+  try {
+    completion = await parseJSON(content);
+  } catch {
+    // leave as string; caller checks cleanedTranscription
+  }
+  return {
+    completion,
+    thinking: thinking || null,
+    meta: {
+      machine: target.machine,
+      model: config.ollanet.cleanModel,
+      backend: 'openai',
+      endpoint: target.baseUrl,
+    },
+  };
+}
+
 async function runCleanOnce(
   prompt: string,
   format: Record<string, unknown>
 ): Promise<{ completion: any; thinking: string | null; meta: Record<string, unknown> }> {
+  const target = await resolveCleanupTarget(config.ollanet.machine, config.ollanet.cleanModel);
+  if (target.backend === 'openai') {
+    return cleanWithOpenAI(target, prompt, format);
+  }
   const result = await runPrompt({
     machine: config.ollanet.machine,
     model: config.ollanet.cleanModel,
