@@ -8,9 +8,13 @@
 
 Transcribe locally with **Bark Pro** (English, default) or [faster-whisper](https://github.com/SYSTRAN/faster-whisper). Cleanup uses [ollanet](https://ollanet.dev) with the host you configure. Each recording and its neighboring `.json` form a journal entry; a synced phone folder is optional.
 
+Set `ollanet.machine` and `ollanet.cleanModel` for cleanup. With both Ollama and an OpenAI-compatible server on the same machine, the model selects the endpoint. Use `host:port` to pin a specific server. Define custom OpenAI-compatible ports and credentials in Ollanet's configuration. Settings and Activity show cleanup readiness.
+
 Install from a Git checkout ([below](#from-a-checkout)). Starting with 0.1.11, the npm package ships compiled JavaScript and the inbox UI. Earlier releases through 0.1.10 do not start from npm installations. The selected model and its Python runtime remain separate prerequisites.
 
 **Docs:** [dictawhisper.com/docs](https://dictawhisper.com/docs) · **Site:** [dictawhisper.com](https://dictawhisper.com)
+
+Follow the project history in the [origin journal](ORIGIN-JOURNAL.md).
 
 ## Find the note after you record it
 

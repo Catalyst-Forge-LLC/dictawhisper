@@ -6,7 +6,7 @@ import { apiListenHost, discoverTailscale, inboxUrls } from './tailscaleLib.ts';
 import { getWhisperWorkerStatus, resolveWhisperModel } from './whisperLib.ts';
 import { getJournalIndex, openJournalIndex } from './journalIndexLib.ts';
 import { resolveEmbedClient, type EmbedResolution } from './journalEmbedLib.ts';
-import { configuredMachine, modelNameListed, resolveCleanupTarget } from './ollanetLib.ts';
+import { configuredMachine, resolveCleanupTarget } from './ollanetLib.ts';
 import { barkAvailability, barkPaths } from './barkLib.ts';
 
 export type HealthLevel = 'ok' | 'warn' | 'fail';
@@ -104,7 +104,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   });
 }
 
-async function probeOllanet(
+export async function probeOllanet(
   machine: string,
   model: string
 ): Promise<{ reachable: boolean; message: string; level: HealthLevel }> {
@@ -114,25 +114,17 @@ async function probeOllanet(
       OLLANET_RESOLVE_MS + CLEANUP_PROBE_MS,
       `timed out resolving ${machine}`
     );
-    if (model && !modelNameListed(target.models, model)) {
-      return {
-        reachable: true,
-        level: 'warn',
-        message: `ollanet ${machine} is up; model ${model} not served on :${target.port}`,
-      };
-    }
-    const via = target.backend === 'openai' ? ` on :${target.port}` : '';
     return {
       reachable: true,
       level: 'ok',
-      message: `ollanet ${machine} / ${model}${via} (${target.models.length} models)`,
+      message: `ollanet ${machine} / ${target.model} on :${target.port} (${target.backend})`,
     };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return {
-      reachable: false,
+      reachable: error instanceof Error && 'reachable' in error && error.reachable === true,
       level: 'warn',
-      message: `ollanet ${machine} unreachable (${detail}) — cleanup degraded; raw transcripts still work`,
+      message: `ollanet cleanup unavailable on ${machine} (${detail}). Original transcripts still work.`,
     };
   }
 }

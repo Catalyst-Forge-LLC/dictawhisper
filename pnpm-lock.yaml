@@ -40,8 +40,8 @@ importers:
         specifier: ^2.4.0
         version: 2.4.0
       ollanet:
-        specifier: ^0.7.6
-        version: 0.7.6
+        specifier: ^0.7.8
+        version: 0.7.8
       socket.io:
         specifier: ^4.8.1
         version: 4.8.3
@@ -3384,17 +3384,17 @@ packages:
     engines: {node: '>=12.20.0'}
     dev: true
 
-  /ollanet@0.7.6:
-    resolution: {integrity: sha512-51LQogcPt1wW5q3lx9hoJYpNJoVIbXILIZhm8kLm4G9aQqUZQBhvbAz8+hcF167/lLl3OLDvbtAMW9Kx3tz0OA==}
-    engines: {node: '>=20'}
-    hasBin: true
-    dev: false
-
   /ollanet@0.7.7:
     resolution: {integrity: sha512-5hVkJOS/iMqPAh3hlw4wa0Widc1kkzksE7jNEb05FlP15YzB3JME+MLRIVeU/Dtw6CF92QlB8I9+rX+khpo4QQ==}
     engines: {node: '>=20'}
     hasBin: true
     dev: true
+
+  /ollanet@0.7.8:
+    resolution: {integrity: sha512-6BPCifRlY/FpE1bzUwYROJd+11MoapF48WykCfrM9FQbBADnzPSwPEVAbH3UkbTRHFR/cNW0F00qeNSbbVwYKQ==}
+    engines: {node: '>=20'}
+    hasBin: true
+    dev: false
 
   /on-finished@2.4.1:
     resolution: {integrity: sha512-oVlzkg3ENAhCk2zdv7IJwd/QUD4z2RxRwpkcGY8psCVcCYZNq4wYnVWALHM+brtuJjePWiYF/ClmuDr8Ch5+kg==}
