@@ -44,8 +44,7 @@ export function configuredMachine(machine: string): string {
   return name && !name.startsWith('YOUR-') ? name : '';
 }
 
-/** Resolve a machine name the way cleanup's runPrompt does: ollanet alias first, then resolveTarget. */
-export async function resolveOllanetMachine(machine: string): Promise<HostTarget> {
+async function resolveMachineName(machine: string): Promise<HostTarget> {
   const app = await loadOllanetConfig();
   const name = lookupAlias(app, machine)?.machine || machine;
   try {
@@ -63,6 +62,19 @@ export async function resolveOllanetMachine(machine: string): Promise<HostTarget
     console.log(`[ollanet] ${name} is marked offline; using ${host.ip}`);
     return host;
   }
+}
+
+/**
+ * Resolve a machine name the way cleanup's runPrompt does: ollanet alias first,
+ * then resolveTarget. ollanet 0.7.6 always returns Ollama's port. Pass the model
+ * to get the port that actually serves it, including omlx when Ollama does not.
+ */
+export async function resolveOllanetMachine(machine: string, model?: string): Promise<HostTarget> {
+  const host = await resolveMachineName(machine);
+  const want = model?.trim();
+  if (!want) return host;
+  const target = await cleanupTargetForHost(host, machine, want);
+  return { ...host, port: target.port };
 }
 
 function httpBase(ip: string, port: number): string {
@@ -119,13 +131,7 @@ async function probeCleanupPorts(host: HostTarget): Promise<CleanupProbe[]> {
   return hits;
 }
 
-/**
- * The installed ollanet resolves a machine to Ollama's port. When that port is
- * down and omlx (or another OpenAI-compatible server) is serving the model on
- * the same machine, use that instead.
- */
-export async function resolveCleanupTarget(machine: string, model: string): Promise<CleanupTarget> {
-  const host = await resolveOllanetMachine(machine);
+async function cleanupTargetForHost(host: HostTarget, machine: string, model: string): Promise<CleanupTarget> {
   const hits = await probeCleanupPorts(host);
   const picked = selectCleanupProbe(hits, model, host.port);
   if (!picked) {
@@ -145,6 +151,16 @@ export async function resolveCleanupTarget(machine: string, model: string): Prom
     machine,
     ip: host.ip,
   };
+}
+
+/**
+ * The installed ollanet resolves a machine to Ollama's port. When that port is
+ * down and omlx (or another OpenAI-compatible server) is serving the model on
+ * the same machine, use that instead.
+ */
+export async function resolveCleanupTarget(machine: string, model: string): Promise<CleanupTarget> {
+  const host = await resolveMachineName(machine);
+  return cleanupTargetForHost(host, machine, model);
 }
 
 export async function cleanWithOllanet(
