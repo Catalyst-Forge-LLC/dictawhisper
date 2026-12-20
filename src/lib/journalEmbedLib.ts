@@ -1,4 +1,4 @@
-import { listTargets, ollamaBaseUrl, ollamaTags, resolveHost, type HostTarget } from 'ollanet';
+import { hostBackend, listTargets, ollamaBaseUrl, ollamaTags, resolveHost, type HostTarget } from 'ollanet';
 import { config } from '../config.ts';
 import { configuredMachine, resolveOllanetMachine } from './ollanetLib.ts';
 
@@ -89,15 +89,17 @@ export function isLocalTarget(target: Pick<HostTarget, 'isSelf' | 'source' | 'ip
 /** Hosts the mode allows, local first. Named hosts match the way ollanet resolves `ollanet.machine`. */
 export function allowedEmbedTargets(targets: HostTarget[], mode: EmbedHostMode): HostTarget[] {
   if (mode.kind === 'off') return [];
-  if (mode.kind === 'local') return targets.filter(isLocalTarget);
   if (mode.kind === 'named') {
     try {
-      return [resolveHost(targets, mode.machine)];
+      const host = resolveHost(targets, mode.machine);
+      return hostBackend(host) === 'ollama' ? [host] : [];
     } catch {
       return [];
     }
   }
-  return [...targets].sort((a, b) => Number(isLocalTarget(b)) - Number(isLocalTarget(a)));
+  const ollama = targets.filter((host) => hostBackend(host) === 'ollama');
+  if (mode.kind === 'local') return ollama.filter(isLocalTarget);
+  return ollama.sort((a, b) => Number(isLocalTarget(b)) - Number(isLocalTarget(a)));
 }
 
 export function modelMatchesPreferred(name: string, preferred: string): boolean {

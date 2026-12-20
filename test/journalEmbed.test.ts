@@ -103,8 +103,9 @@ test('allowedEmbedTargets: named matches one host the way ollanet.machine does',
   );
 });
 
-test('allowedEmbedTargets: any keeps every host, local first; off keeps none', () => {
-  const any = allowedEmbedTargets([mac, studio, self], { kind: 'any' });
+test('allowedEmbedTargets: any keeps Ollama hosts, local first; off keeps none', () => {
+  const openai = { ...self, port: 8000, backend: 'openai' as const };
+  const any = allowedEmbedTargets([mac, studio, self, openai], { kind: 'any' });
   assert.equal(any.length, 3);
   assert.equal(any[0], self);
   assert.deepEqual(allowedEmbedTargets([self, mac], { kind: 'off', reason: 'x' }), []);
