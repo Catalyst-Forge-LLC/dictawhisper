@@ -19,7 +19,7 @@ import { glossaryQueryParts, spelledTokens } from './myWordsSearchLib.ts';
 
 export { PASSAGE_CHUNK_VERSION } from './journalPassageLib.ts';
 
-const SCHEMA_VERSION = '8';
+const SCHEMA_VERSION = '9';
 const PREVIEW_LIMIT = 200;
 const PASSAGE_ELIGIBLE = "n.folder <> 'trash' AND COALESCE(n.audio_error, '') = ''";
 const REVIEW_DATE_SCOPE = `${PASSAGE_ELIGIBLE} AND n.recording_day BETWEEN ? AND ?`;
@@ -133,6 +133,7 @@ type NoteRow = {
   basename: string;
   day: string;
   recording_day: string | null;
+  follow_up_source: string | null;
   year: string;
   month: string;
   folder: string;
@@ -264,8 +265,9 @@ export class JournalIndex {
     if (!noteCols.includes('may_dos')) this.db.exec("ALTER TABLE notes ADD COLUMN may_dos TEXT NOT NULL DEFAULT '[]'");
     if (!noteCols.includes('saved_moments')) this.db.exec("ALTER TABLE notes ADD COLUMN saved_moments TEXT NOT NULL DEFAULT '[]'");
     this.db.exec("CREATE INDEX IF NOT EXISTS notes_with_moments ON notes(entry_id) WHERE saved_moments <> '[]'");
-    if (!noteCols.includes('recording_day')) this.migrateRecordingDays();
+    if (!noteCols.includes('recording_day') || !noteCols.includes('follow_up_source')) this.migrateRecordingContext(noteCols);
     this.db.exec('CREATE INDEX IF NOT EXISTS notes_recording_day ON notes(recording_day, json_file) WHERE recording_day IS NOT NULL');
+    this.db.exec('CREATE INDEX IF NOT EXISTS notes_follow_up_source ON notes(follow_up_source) WHERE follow_up_source IS NOT NULL');
     if (!noteCols.includes('cleanup_error')) {
       this.db.exec('ALTER TABLE notes ADD COLUMN cleanup_error TEXT');
       const update = this.db.prepare('UPDATE notes SET cleanup_error = ? WHERE json_file = ?');
@@ -335,27 +337,30 @@ export class JournalIndex {
     if (version !== SCHEMA_VERSION) this.setMeta('schema_version', SCHEMA_VERSION);
   }
 
-  private migrateRecordingDays() {
-    this.db.exec('SAVEPOINT migrate_recording_days');
+  private migrateRecordingContext(columns: string[]) {
+    const newFields = ['recording_day', 'follow_up_source'].filter(field => !columns.includes(field));
+    this.db.exec('SAVEPOINT migrate_recording_context');
     try {
-      this.db.exec('ALTER TABLE notes ADD COLUMN recording_day TEXT');
-      const update = this.db.prepare('UPDATE notes SET recording_day = ? WHERE json_file = ?');
+      for (const field of newFields) this.db.exec(`ALTER TABLE notes ADD COLUMN ${field} TEXT`);
+      const update = this.db.prepare(`UPDATE notes SET ${newFields.map(field => `${field} = ?`).join(', ')} WHERE json_file = ?`);
       const rows = this.db.prepare('SELECT json_file, basename FROM notes').all() as { json_file: string; basename: string }[];
       for (const row of rows) {
         const allowed = resolveAllowedPath(row.json_file);
         if (!allowed.ok || isSkippedWatchPath(allowed.path)) continue;
-        let day: string | null;
+        let json: TranscriptionDocument;
         try {
-          day = knownRecordingDay(row.basename, JSON.parse(fs.readFileSync(allowed.path, 'utf8')));
+          json = JSON.parse(fs.readFileSync(allowed.path, 'utf8'));
         } catch {
           // Missing or unreadable recordings are reconciled by the next successful upsert.
           continue;
         }
-        if (day) update.run(day, row.json_file);
+        if (!json || typeof json !== 'object') continue;
+        const values = newFields.map(field => field === 'recording_day' ? knownRecordingDay(row.basename, json) : followUpSourceId(json.followUp));
+        if (values.some(Boolean)) update.run(...values, row.json_file);
       }
-      this.db.exec('RELEASE migrate_recording_days');
+      this.db.exec('RELEASE migrate_recording_context');
     } catch (error) {
-      this.db.exec('ROLLBACK TO migrate_recording_days; RELEASE migrate_recording_days');
+      this.db.exec('ROLLBACK TO migrate_recording_context; RELEASE migrate_recording_context');
       throw error;
     }
   }
@@ -588,20 +593,20 @@ export class JournalIndex {
     const parsed = readSidecarRow(jsonFile);
     if (!parsed) return null;
     const existing = this.db.prepare(`
-      SELECT n.rowid, n.text_hash, n.mtime_ms, n.display_title, n.entry_id, n.saved_moments, n.recording_day, s.fingerprint
+      SELECT n.rowid, n.text_hash, n.mtime_ms, n.display_title, n.entry_id, n.saved_moments, n.recording_day, n.follow_up_source, s.fingerprint
       FROM notes n LEFT JOIN passage_sources s ON s.note_file = n.json_file WHERE n.json_file = ?
     `).get(
       parsed.json_file,
-    ) as { rowid: number; text_hash: string; mtime_ms: number; display_title: string; entry_id: string; saved_moments: string; recording_day: string | null; fingerprint: string | null } | undefined;
+    ) as Pick<NoteRow, 'text_hash' | 'mtime_ms' | 'display_title' | 'entry_id' | 'saved_moments' | 'recording_day' | 'follow_up_source'> & { rowid: number; fingerprint: string | null } | undefined;
     const passageRevisionChanged = existing?.fingerprint != null && existing.fingerprint !== parsed.passage_hash;
     if (passageRevisionChanged) this.discardPassageSource(parsed.json_file);
-    if (existing && existing.text_hash === parsed.text_hash && existing.mtime_ms === parsed.mtime_ms && existing.display_title === parsed.display_title && existing.entry_id === (parsed.entry_id || '') && existing.saved_moments === parsed.saved_moments && existing.recording_day === parsed.recording_day) {
+    if (existing && existing.text_hash === parsed.text_hash && existing.mtime_ms === parsed.mtime_ms && existing.display_title === parsed.display_title && existing.entry_id === (parsed.entry_id || '') && existing.saved_moments === parsed.saved_moments && existing.recording_day === parsed.recording_day && existing.follow_up_source === parsed.follow_up_source) {
       return { rowid: rowId(existing.rowid), changed: false, skipEmbed: Boolean(parsed.audio_error), passagesChanged: passageRevisionChanged };
     }
     if (existing) {
       this.db
         .prepare(
-          `UPDATE notes SET entry_id=?, display_title=?, basename=?, day=?, recording_day=?, year=?, month=?, folder=?, tags=?, preview=?,
+          `UPDATE notes SET entry_id=?, display_title=?, basename=?, day=?, recording_day=?, follow_up_source=?, year=?, month=?, folder=?, tags=?, preview=?,
            has_cleaned=?, audio_error=?, starred=?, may_dos=?, saved_moments=?, cleanup_error=?, mtime_ms=?, text_hash=?, body=?, raw=? WHERE json_file=?`,
         )
         .run(
@@ -610,6 +615,7 @@ export class JournalIndex {
           parsed.basename,
           parsed.day,
           parsed.recording_day,
+          parsed.follow_up_source,
           parsed.year,
           parsed.month,
           parsed.folder,
@@ -638,9 +644,9 @@ export class JournalIndex {
     }
     this.db
       .prepare(
-        `INSERT INTO notes (entry_id, display_title, json_file, basename, day, recording_day, year, month, folder, tags, preview, has_cleaned,
+        `INSERT INTO notes (entry_id, display_title, json_file, basename, day, recording_day, follow_up_source, year, month, folder, tags, preview, has_cleaned,
          audio_error, starred, may_dos, saved_moments, cleanup_error, mtime_ms, text_hash, body, raw)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         parsed.entry_id || '',
@@ -649,6 +655,7 @@ export class JournalIndex {
         parsed.basename,
         parsed.day,
         parsed.recording_day,
+        parsed.follow_up_source,
         parsed.year,
         parsed.month,
         parsed.folder,
@@ -815,6 +822,24 @@ export class JournalIndex {
       SELECT n.entry_id AS entryId, n.display_title AS title, n.basename, n.mtime_ms AS mtime
       FROM notes n WHERE n.json_file = ? AND ${PASSAGE_ELIGIBLE}
     `).get(file) as { entryId: string; title: string; basename: string; mtime: number } | undefined;
+  }
+
+  followUpFiles(entryId: string, limit: number): string[] {
+    return (this.db.prepare(`
+      SELECT n.json_file AS file FROM notes n WHERE n.follow_up_source = ? AND ${PASSAGE_ELIGIBLE}
+      ORDER BY n.day DESC, n.json_file LIMIT ?
+    `).all(entryId, limit) as { file: string }[]).map(row => row.file);
+  }
+
+  relatedPhraseFiles(file: string, phrases: string[], limit: number): string[] {
+    if (!phrases.length) return [];
+    // Quoted phrases are bound as an FTS parameter and only match Original speech.
+    const match = `raw : (${phrases.map(phrase => `"${phrase.replace(/"/g, '""')}"`).join(' OR ')})`;
+    return (this.db.prepare(`
+      SELECT n.json_file AS file FROM notes_fts JOIN notes n ON n.rowid = notes_fts.rowid
+      WHERE notes_fts MATCH ? AND n.json_file <> ? AND ${PASSAGE_ELIGIBLE}
+      ORDER BY bm25(notes_fts), n.day DESC, n.json_file LIMIT ?
+    `).all(match, file, limit) as { file: string }[]).map(row => row.file);
   }
 
   reviewRecordingCount({ since, until }: JournalReviewRange): number {
@@ -1346,6 +1371,11 @@ function previewOf(text: string): string {
   return `${oneLine.slice(0, PREVIEW_LIMIT)}…`;
 }
 
+function followUpSourceId(value: unknown): string | null {
+  const id = value && typeof value === 'object' && 'entryId' in value ? value.entryId : null;
+  return typeof id === 'string' && id.trim() && id.length <= 128 ? id : null;
+}
+
 export function readSidecarRow(jsonFile: string): (NoteRow & { passage_hash: string }) | null {
   const resolved = path.resolve(jsonFile);
   if (isSkippedWatchPath(resolved) || !fs.existsSync(resolved)) return null;
@@ -1381,6 +1411,7 @@ export function readSidecarRow(jsonFile: string): (NoteRow & { passage_hash: str
     basename,
     day,
     recording_day: knownRecordingDay(basename, json),
+    follow_up_source: followUpSourceId(json.followUp),
     year: day.slice(0, 4),
     month: day.slice(5, 7),
     folder: folderOf(resolved),
