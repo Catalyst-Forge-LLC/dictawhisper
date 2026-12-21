@@ -2,9 +2,11 @@ import type { Request, Response } from 'express';
 import z from 'zod';
 import { MAY_DO_STATUSES } from './shared/mayDoState.ts';
 import { isJournalReviewDay } from './shared/journalReview.ts';
+import { isMayDoSourceIdentity } from './shared/mayDoSource.ts';
 import { EntryCursorError } from './lib/journalIndexLib.ts';
+import { findJournalLinkEntry, JournalEntryLinkError } from './lib/journalEntryLinkLib.ts';
 import { describeMayDoGroups } from './lib/mayDoGroupsLib.ts';
-import { listMayDoDuplicates, listMayDoWorklist, MayDoWorklistError } from './lib/mayDoWorklistLib.ts';
+import { listMayDoDuplicates, listMayDoWorklist, MayDoWorklistError, resolveMayDoWorkItem } from './lib/mayDoWorklistLib.ts';
 
 const date = z.string().refine(isJournalReviewDay);
 const tag = z.string().trim().min(1).max(240);
@@ -22,6 +24,8 @@ const duplicateQuery = z.object({
   id: z.string().min(1).max(200),
 }).strict().refine(value => Boolean(value.file || value.entryId));
 
+const sourceQuery = z.object({ entryId: z.string(), id: z.string() }).strict().refine(isMayDoSourceIdentity);
+
 function respond(res: Response, operation: () => unknown) {
   res.set('Cache-Control', 'no-store');
   try {
@@ -29,6 +33,8 @@ function respond(res: Response, operation: () => unknown) {
   } catch (error) {
     if (error instanceof MayDoWorklistError) {
       res.status(error.status).json({ code: error.code, error: error.message });
+    } else if (error instanceof JournalEntryLinkError) {
+      res.status(error.status).json({ error: error.message });
     } else if (error instanceof EntryCursorError) {
       res.status(error.code === 'cursor_expired' ? 409 : 400).json({ code: error.code, error: error.message });
     } else {
@@ -38,6 +44,18 @@ function respond(res: Response, operation: () => unknown) {
 }
 
 export const mayDoWorklistRoutes = [
+  {
+    path: '/notes/may-dos/source',
+    method: 'GET',
+    handler: (req: Request, res: Response) => respond(res, () => {
+      const parsed = sourceQuery.safeParse(req.query);
+      if (!parsed.success) throw new MayDoWorklistError(400, 'invalid_source', 'This MayDo source link is incomplete or invalid.');
+      const action = resolveMayDoWorkItem(parsed.data);
+      if (action) return { file: action.file, reference: action.reference, issue: action.reference ? null : 'passage_unavailable' };
+      const entry = findJournalLinkEntry(parsed.data.entryId);
+      return { file: entry.file, reference: null, issue: 'maydo_unavailable' };
+    }),
+  },
   {
     path: '/notes/may-dos/worklist',
     method: 'GET',

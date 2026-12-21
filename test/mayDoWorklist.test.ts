@@ -4,10 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
+import express from 'express';
 import { config } from '../src/config.ts';
 import { EntryCursorError, getJournalIndex, JournalIndex, setJournalIndex } from '../src/lib/journalIndexLib.ts';
 import { listMayDoDuplicates, listMayDoWorklist, resolveMayDoWorkItem } from '../src/lib/mayDoWorklistLib.ts';
 import { mayDoSourceHash, MAY_DO_VERSION } from '../src/lib/mayDoLib.ts';
+import { mayDoWorklistRoutes } from '../src/mayDoWorklistRoutes.ts';
+import { mayDoSourceUrl, parseMayDoSourceOrigin, parseMayDoSourceParams } from '../src/shared/mayDoSource.ts';
 import type { MayDo, MayDoStatus, TranscriptionDocument } from '../src/types/transcription.ts';
 
 const day = '2025-03-21';
@@ -114,4 +117,72 @@ test('worklist derives playable cues from verified current passages and handles 
     segments: [{ text: recording, start: 5, end: 11 }, { text: recording, start: 50, end: 58 }],
   }, true);
   assert.equal(resolveMayDoWorkItem({ file: repeat.file, id: original.id })?.reference, null);
+});
+
+test('MayDo source URLs round trip opaque identities and accept only a bare HTTP(S) origin', () => {
+  const identity = { entryId: 'a+b/é', id: 'do & return # soon? 徐' };
+  const url = new URL(mayDoSourceUrl(' https://journal.local:7777/ ', identity)!);
+  assert.equal(url.origin, 'https://journal.local:7777');
+  assert.equal(url.pathname, '/');
+  assert.deepEqual(parseMayDoSourceParams(url.searchParams), identity);
+  assert.equal(url.searchParams.get('view'), 'maydos');
+  assert.equal(url.searchParams.has('file'), false);
+  url.searchParams.append('sourceMayDo', 'duplicate');
+  assert.equal(parseMayDoSourceParams(url.searchParams), null);
+  assert.equal(parseMayDoSourceParams(new URLSearchParams('sourceEntry=missing')), null);
+  assert.equal(mayDoSourceUrl('http://localhost:7777', { ...identity, id: 'contains\nline break' }), null);
+  for (const invalid of ['file:///tmp/note', 'javascript:alert(1)', '//journal.local', 'https://u:p@journal.local', 'https://@journal.local',
+    'https://journal.local/new', 'https://journal.local/?', 'https://journal.local/#', 'https://journal.local\\']) {
+    assert.equal(parseMayDoSourceOrigin(invalid), null, invalid);
+  }
+  assert.equal(parseMayDoSourceOrigin('http://[::1]:7777'), 'http://[::1]:7777');
+});
+
+test('source lookup follows a moved recording, ignores action status, and drops stale or missing passage cues', async t => {
+  const { put, index } = fixture(t);
+  const selected = action('source-anchor', 'Call appliance repair supplier', 'selected');
+  const entry = put(`${day} source`, [selected], { mayDoExtraction: { version: MAY_DO_VERSION, sourceKind: 'original',
+    sourceHash: mayDoSourceHash(recording), createdAt: `${day}T15:00:00.000Z` } }, true);
+  const app = express();
+  const source = mayDoWorklistRoutes.find(route => route.path === '/notes/may-dos/source')!;
+  app.get(source.path, source.handler);
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const base = `http://127.0.0.1:${address.port}${source.path}`;
+  const query = new URLSearchParams({ entryId: entry.json.entryId!, id: selected.id });
+  const open = () => fetch(`${base}?${query}`);
+
+  const initial = await open();
+  assert.equal(initial.headers.get('Cache-Control'), 'no-store');
+  const opened = await initial.json();
+  assert.equal(opened.file, entry.file);
+  assert.equal(opened.reference.start, 45);
+  assert.equal(opened.issue, null);
+
+  const moved = entry.file.replace('source.json', 'relocated.json');
+  fs.renameSync(entry.file, moved);
+  fs.renameSync(entry.file.replace(/\.json$/, '.wav'), moved.replace(/\.json$/, '.wav'));
+  index.removeSidecar(entry.file);
+  const refresh = (json: TranscriptionDocument) => {
+    fs.writeFileSync(moved, JSON.stringify(json));
+    assert.ok(index.upsertSidecar(moved));
+  };
+  const completed = { ...entry.json, mayDos: [{ ...selected, status: 'done' as const }] };
+  refresh(completed);
+  const relocated = await (await open()).json();
+  assert.equal(relocated.file, moved);
+  assert.equal(relocated.reference.start, 45);
+
+  const rewrite = 'I already called the supplier recently.';
+  refresh({ ...completed, text: rewrite, segments: [{ text: rewrite, start: 100, end: 104 }] });
+  assert.deepEqual(await (await open()).json(), { file: moved, reference: null, issue: 'passage_unavailable' });
+  refresh({ ...completed, mayDos: [] });
+  assert.deepEqual(await (await open()).json(), { file: moved, reference: null, issue: 'maydo_unavailable' });
+
+  index.removeSidecar(moved);
+  assert.equal((await open()).status, 404);
+  assert.equal((await fetch(`${base}?${query}&file=injected.json`)).status, 400);
 });
