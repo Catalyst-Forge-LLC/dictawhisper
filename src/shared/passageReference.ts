@@ -21,6 +21,7 @@ export type PassageReference = {
 
 export type SearchEvidence =
   | { kind: 'passage'; reference: PassageReference; match?: 'meaning' }
+  | { kind: 'passage'; reference: PassageReference; match: 'my-words'; highlights: Array<{ from: number; to: number }> }
   | { kind: 'title' | 'filename' | 'tags' | 'distributed' };
 
 export type PassageRevisions = {

@@ -54,6 +54,19 @@ export function markEntryMatch(text, query) {
   return html + escape(source.slice(at));
 }
 
+/** Render validated UTF-16 ranges in a literal search excerpt. */
+export function markEntryRanges(text, ranges) {
+  const source = String(text || '');
+  let at = 0, html = '';
+  for (const range of Array.isArray(ranges) ? ranges : []) {
+    const { from, to } = range || {};
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < at || to <= from || to > source.length) continue;
+    html += markEntryMatch(source.slice(at, from), '') + '<mark>' + markEntryMatch(source.slice(from, to), '') + '</mark>';
+    at = to;
+  }
+  return html + markEntryMatch(source.slice(at), '');
+}
+
 export async function copyTranscriptText(text, clipboard) {
   try {
     if (!clipboard?.writeText) throw new Error('Clipboard unavailable');

@@ -10,8 +10,9 @@
   import { audioReviews } from '../audioReviewState.js';
   export let connected = false, saveMayDoStatus, extractMayDos;
   import { stageCopy } from '../activityState.js';
+  import { MY_WORD_LENGTH_LIMIT, myWordKey } from '../../../../src/shared/myWords.ts';
 
-  import { entryPresentation, transcriptPassages, transcriptCopyText, activeMayDoCount, mayDoCounts, markEntryMatch, copyTranscriptText, selectedPassageText } from '../entryPresentation.js';
+  import { entryPresentation, transcriptPassages, transcriptCopyText, activeMayDoCount, mayDoCounts, markEntryMatch, markEntryRanges, copyTranscriptText, selectedPassageText } from '../entryPresentation.js';
   export let saveDisplayTitle;
   export let transcription;
   export let variant = 'note';
@@ -102,13 +103,14 @@
   let selectedPassages = [];
   let selectingPassages = false;
   let selectionSource = '';
+  let wordSelection = '';
   let selectionFallback = '';
   let copyingSelection = false;
   let copiedSelectionCount = 0;
   $: passageSource = JSON.stringify([transcription.jsonFile, original, passages.map(row => [row.text, row.start, row.end])]);
   $: if (selectionSource !== passageSource) {
     if (selectionFallback) copyError = '';
-    selectionSource = passageSource; selectedPassages = []; selectingPassages = false; selectionFallback = '';
+    selectionSource = passageSource; selectedPassages = []; selectingPassages = false; selectionFallback = ''; wordSelection = '';
     if (copiedSegment === 'selected') copiedSegment = '';
   }
   $: selectedText = selectedPassageText(passages, selectedPassages);
@@ -117,6 +119,31 @@
     selectedPassages = checked ? [...new Set([...selectedPassages, index])] : selectedPassages.filter(value => value !== index);
     selectionFallback = ''; copyError = ''; copiedSegment = '';
   }
+
+  function readWordSelection() {
+    const selection = window.getSelection();
+    if (!selection?.rangeCount) return;
+    const range = selection.getRangeAt(0);
+    const cue = node => (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('.cue-text');
+    const from = cue(range.startContainer), to = cue(range.endContainer);
+    if (from && from === to && card?.contains(from)) wordSelection = selection.toString().trim();
+  }
+
+  function rememberSpelling() {
+    readWordSelection();
+    const selectedCue = selectedPassages.length === 1 ? passages[selectedPassages[0]]?.text?.trim() : '';
+    const excerpt = wordSelection || selectedCue || '';
+    const key = myWordKey(excerpt);
+    const alias = key && excerpt.length <= MY_WORD_LENGTH_LIMIT && !/[\r\n]/.test(excerpt) && key.split(' ').length <= 6 ? excerpt : '';
+    if (moreOpen) closeActions();
+    dispatch('rememberspelling', { excerpt: excerpt.length > 280 ? excerpt.slice(0, 280) + '…' : excerpt, alias });
+  }
+
+  onMount(() => {
+    if (variant !== 'detail') return;
+    document.addEventListener('selectionchange', readWordSelection);
+    return () => document.removeEventListener('selectionchange', readWordSelection);
+  });
 
   const selectedAskLimit = 12;
   function askSelected(event) {
@@ -163,6 +190,7 @@
   $: resultEvidence = transcription.evidence;
   $: resultReference = resultEvidence?.kind === 'passage' ? resultEvidence.reference : null;
   $: resultByMeaning = resultEvidence?.kind === 'passage' && resultEvidence.match === 'meaning';
+  $: resultByMyWords = resultEvidence?.kind === 'passage' && resultEvidence.match === 'my-words';
   $: requestedReference = passageRequest?.reference;
   $: activeSource = original ? 'original' : 'readable';
   $: activePassage = matchPassage(passages, activeSource, requestedReference, transcription.passageContext, transcription.transcriptionJson?.entryId);
@@ -537,6 +565,7 @@
         {#if resultReference}
           <span class="result-source">
             {#if resultByMeaning}Meaning match · {resultReference.source === 'original' ? 'Original' : 'Readable'}
+            {:else if resultByMyWords}My Words match · {resultReference.source === 'original' ? 'Original' : 'Readable'}
             {:else}{resultReference.source === 'original' ? 'Original' : 'Readable'} match{/if} · Open passage
           </span>
         {:else if resultEvidence}
@@ -545,6 +574,8 @@
         <span class="preview" class:source-preview={resultReference}>
           {#if resultReference && resultByMeaning}
             {resultReference.quote}
+          {:else if resultReference && resultByMyWords}
+            {@html markEntryRanges(resultReference.quote, resultEvidence.highlights)}
           {:else if resultReference}
             {@html markEntryMatch(resultReference.quote, query)}
           {:else if variant === 'hit' && query.trim()}
@@ -653,6 +684,7 @@
           <div class="menu-group">
             <button class="menu-action" disabled={busy} on:click={event => { closeActions(); openAudioReview(event, pendingVersions[0]?.id || ''); reviewTrigger = moreButton; }}><AppIcon name="waveform"/><span>{onlyBarkComparisons ? 'Review Bark transcript…' : pendingVersions.length ? 'Review new transcript…' : 'Improve audio & retranscribe…'}</span></button>
             <button class="menu-action" disabled={busy || !connected || !canPreviewCleanup} on:click={() => { closeActions(); compareCleanupOpen = true; }}><AppIcon name="sparkles"/><span>Compare cleanup…</span></button>
+            <button class="menu-action" disabled={!connected} on:click={rememberSpelling}><AppIcon name="transcript"/><span>Remember this spelling…</span></button>
             <button class="menu-action" disabled={busy || cleanupRunning} on:click={() => { closeActions(); createReadable(); }}><AppIcon name="refresh"/><span>{cleaned ? 'Reprocess readable transcript' : 'Create readable transcript'}</span></button>
             <button class="menu-action" disabled={busy} on:click={() => { closeActions(); dispatch('skip', transcription.jsonFile); }}><AppIcon name="skip"/><span>Skip cleanup</span></button>
             <details class="processing-details"><summary class="menu-action"><AppIcon name="info"/><span>Processing details</span><span class="disclosure-chevron"><AppIcon name="chevron" size={14}/></span></summary><div class="processing-content"><p>{presentation.path}</p><p>{presentation.dateLabel}{presentation.precision === 'month' ? ' · Month precision; no recording day is known.' : ''}</p>{#if presentation.sequence}<p>Recording {presentation.sequence}</p>{/if}{#if audioDuration != null}<p>Audio duration {formatTime(audioDuration)}</p>{/if}{#if transcription.transcriptionJson?.elapsed}<p>Processing time {transcription.transcriptionJson.elapsed}</p>{/if}{#if cleanedBy}<p>Cleaned {cleanedBy}</p>{/if}</div></details>
@@ -679,6 +711,7 @@
           {#if selectedPassages.length > selectedAskLimit}<span class="dw-muted">Select up to {selectedAskLimit} passages to ask about.</span>{/if}
         {/if}
         {#if saveMoment && selectedPassages.length === 1}<button class="dw-text-btn dw-with-icon" disabled={busy || momentSaving} on:click={() => savePassage(selectedPassages[0])}><AppIcon name="bookmark" size={16}/>Save selected moment</button>{/if}
+        {#if selectedPassages.length === 1}<button class="dw-text-btn dw-with-icon" disabled={!connected} on:click={rememberSpelling}><AppIcon name="transcript" size={16}/>Remember this spelling</button>{/if}
         <button class="dw-text-btn" disabled={selectedPassages.length === passages.length} on:click={() => { selectedPassages = passages.map((_, index) => index); selectionFallback = ''; copyError = ''; }}>Select all</button>
         <button class="dw-text-btn" on:click={clearPassageSelection}>Clear selection</button>
       </div>{/if}

@@ -5,6 +5,7 @@ import readline from 'readline';
 import { fileURLToPath } from 'url';
 import { config } from '../config.ts';
 import { buildWhisperInitialPrompt } from '../prompts/whisperInitial.ts';
+import { readMyWordsEntriesForUse } from './myWordsLib.ts';
 
 const WINDOWS_CUDA_TEARDOWN = 3221226505;
 const WORKER_READY_MS = 180_000;
@@ -82,6 +83,7 @@ function spawnOneShot(
   audioFile: string,
   transcriptionFile: string,
   model: WhisperModelAlias,
+  initialPrompt: string,
   callback: WhisperCallback,
   options: WhisperOptions = {}
 ): void {
@@ -96,13 +98,12 @@ function spawnOneShot(
     '--model', model,
     '--device', device,
     '--compute-type', computeType,
-    '--initial-prompt', buildWhisperInitialPrompt(config.whisper.promptTerms),
     ...(options.vadFilter === false ? ['--no-vad-filter'] : []),
   ];
 
   console.log(`[whisper] one-shot ${python} ${whisperArgs.map((arg) => JSON.stringify(arg)).join(' ')}`);
 
-  const child = spawn(python, ['-u', ...whisperArgs], {
+  const child = spawn(python, ['-u', ...whisperArgs, '--initial-prompt=' + initialPrompt], {
     windowsHide: true,
     env: pythonEnv(),
   });
@@ -354,6 +355,7 @@ async function transcribeViaWorker(
   audioFile: string,
   transcriptionFile: string,
   model: WhisperModelAlias,
+  initialPrompt: string,
   options: WhisperOptions = {}
 ): Promise<string> {
   await startWhisperWorker(model);
@@ -385,7 +387,7 @@ async function transcribeViaWorker(
         model,
         device: config.whisper.device,
         compute_type: config.whisper.computeType,
-        initial_prompt: buildWhisperInitialPrompt(config.whisper.promptTerms),
+        initial_prompt: initialPrompt,
         vad_filter: options.vadFilter !== false,
       });
     } catch (error) {
@@ -425,11 +427,12 @@ export async function whisperTranscribe(
     // Keep fallback inside the same queue: switching models must never stop an
     // in-flight job or load two GPU models concurrently.
     const elapsed = await enqueueJob(async () => {
-      try { return await transcribeViaWorker(audioFile, transcriptionFile, model, options); }
+      const initialPrompt = buildWhisperInitialPrompt(config.whisper.promptTerms, readMyWordsEntriesForUse());
+      try { return await transcribeViaWorker(audioFile, transcriptionFile, model, initialPrompt, options); }
       catch (error) {
         console.warn(`[whisper] worker failed (${String(error)}); falling back to one-shot`);
         await stopWhisperWorker();
-        return new Promise<string>((resolve, reject) => spawnOneShot(audioFile, transcriptionFile, model, payload => {
+        return new Promise<string>((resolve, reject) => spawnOneShot(audioFile, transcriptionFile, model, initialPrompt, payload => {
           if (payload.err) reject(payload.err); else resolve(payload.result!.elapsed);
         }, options));
       }

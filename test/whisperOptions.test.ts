@@ -7,11 +7,16 @@ import { spawnSync } from 'node:child_process';
 import { config } from '../src/config.ts';
 import { whisperTranscribe, stopWhisperWorker, runAlternateAsr } from '../src/lib/whisperLib.ts';
 import { buildWhisperInitialPrompt } from '../src/prompts/whisperInitial.ts';
+import { updateMyWords } from '../src/lib/myWordsLib.ts';
 
 test('Whisper context is empty by default and contains only configured vocabulary', () => {
   assert.equal(buildWhisperInitialPrompt(), '');
   assert.equal(buildWhisperInitialPrompt([' ', '\n']), '');
   assert.equal(buildWhisperInitialPrompt([' DictaWhisper ', 'Mary\nJane', 'DictaWhisper', 'São Paulo']), 'DictaWhisper, Mary Jane, São Paulo');
+  assert.equal(buildWhisperInitialPrompt(['DictaWhisper', 'Sao Paulo', 'Mary Lynn'], [
+    { id: 'first', spelling: 'São Paulo', aliases: ['San Paolo'] },
+    { id: 'second', spelling: 'Maren Lind', aliases: ['Mary Lynn'] },
+  ]), 'DictaWhisper, São Paulo, Maren Lind');
 });
 
 // Exercise the actual Node -> Python worker/CLI protocol without loading a GPU model.
@@ -20,6 +25,8 @@ for (const fallback of [false, true]) test(`Whisper ${fallback ? 'fallback' : 'w
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dicta-whisper-options-'));
   const originalEnv = { PYTHONPATH: process.env.PYTHONPATH, DICTA_TEST_ASR_LOG: process.env.DICTA_TEST_ASR_LOG, DICTA_TEST_ASR_FALLBACK: process.env.DICTA_TEST_ASR_FALLBACK };
   const originalTerms = config.whisper.promptTerms;
+  const originalIndex = config.journal.index;
+  config.journal.index = path.join(root, 'journal.sqlite');
   const log = path.join(root, 'events.jsonl');
   fs.writeFileSync(path.join(root, 'faster_whisper.py'), `
 import os, sys, json, time
@@ -73,6 +80,15 @@ class WhisperModel:
     let latest = JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').filter(line => JSON.parse(line)[0] === 'begin').at(-1)!);
     assert.equal(latest[3].initial_prompt, 'DictaWhisper, São Paulo');
 
+    const glossary = updateMyWords({ action: 'save', revision: 'empty', word: { spelling: 'Maren Lind', aliases: ['Mary Lynn'] } });
+    await run(path.join(root, 'my-words.json'), 'turbo', true);
+    latest = JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').filter(line => JSON.parse(line)[0] === 'begin').at(-1)!);
+    assert.equal(latest[3].initial_prompt, 'DictaWhisper, São Paulo, Maren Lind');
+    updateMyWords({ action: 'remove', revision: glossary.revision, id: glossary.entries[0].id });
+    await run(path.join(root, 'vocabulary-removed.json'), 'turbo', true);
+    latest = JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n').filter(line => JSON.parse(line)[0] === 'begin').at(-1)!);
+    assert.equal(latest[3].initial_prompt, 'DictaWhisper, São Paulo');
+
     // Direct Python CLI callers must not resurrect the former default prompt.
     const direct = spawnSync(config.whisper.python, ['scripts/transcribe_faster_whisper.py', '--audio', audio, '--output', path.join(root, 'direct.json')], { windowsHide: true, encoding: 'utf8', timeout: 10_000 });
     assert.equal(direct.status, 0, direct.stderr);
@@ -81,6 +97,7 @@ class WhisperModel:
   } finally {
     await stopWhisperWorker();
     config.whisper.promptTerms = originalTerms;
+    config.journal.index = originalIndex;
     for (const [key, value] of Object.entries(originalEnv)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
     fs.rmSync(root, { recursive: true, force: true });
   }

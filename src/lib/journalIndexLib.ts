@@ -13,6 +13,8 @@ import { audioRevisionFor, MAX_PASSAGE_QUOTE, passageQuoteRange, passagesForSour
 import { validSavedMoments } from '../shared/savedMomentState.ts';
 import { PASSAGE_CHUNK_VERSION, passageSourceFingerprint, semanticChunksFor, type PassageLocator } from './journalPassageLib.ts';
 import { resolveAllowedPath } from './pathAllowLib.ts';
+import { myWordKey, type MyWordEntry } from '../shared/myWords.ts';
+import { glossaryQueryParts, spelledTokens } from './myWordsSearchLib.ts';
 
 export { PASSAGE_CHUNK_VERSION } from './journalPassageLib.ts';
 
@@ -57,6 +59,7 @@ export type EntryPageOptions = {
   mode?: SearchMode; sort?: SearchSort; limit?: number; cursor?: string;
   unreadable?: boolean; starred?: boolean; folder?: IndexFolder; attention?: boolean;
   mayDos?: MayDoFilter; queryEmbedding?: number[] | null; synonyms?: string[];
+  myWords?: MyWordEntry[];
   /** Internal restriction to recordings already captured in an answer scope. */
   entryFiles?: string[];
   /** null disables legacy note vectors when the requested passage space is unavailable. */
@@ -149,8 +152,7 @@ type RankedSnapshot = {
   hits: IndexSearchHit[];
   expiresAt: number;
   mode: SearchMode;
-  query: string;
-  synonyms?: string[];
+  lexicalQuery: LexicalQueryPlan;
   lexicalFiles: Set<string>;
   semanticPassages?: Map<string, IndexedPassage>;
 };
@@ -901,6 +903,7 @@ export class JournalIndex {
     };
     const requestedMode = !query || isFilenameQuery(query) ? 'lex' : options.mode || 'lex';
     const sort = options.sort || (query ? 'relevance' : 'recent');
+    const lexicalQuery = planLexicalQuery(query, options.synonyms, options.myWords);
     const key = createHash('sha256').update(JSON.stringify({ query, filters, requestedMode, sort, synonyms: options.synonyms || [] })).digest('hex');
     const cursor = options.cursor ? this.decodeCursor(options.cursor) : null;
     if (cursor && cursor.key !== key) throw new EntryCursorError('invalid_cursor');
@@ -908,7 +911,9 @@ export class JournalIndex {
     const now = this.now();
     for (const [id, snapshot] of this.snapshots) if (snapshot.expiresAt <= now) this.snapshots.delete(id);
     let snapshot = cursor?.snapshot ? this.snapshots.get(cursor.snapshot) : undefined;
-    if (cursor?.snapshot && !snapshot) throw new EntryCursorError('cursor_expired');
+    if (cursor?.snapshot && (!snapshot || snapshot.lexicalQuery.vocabulary !== lexicalQuery.vocabulary)) {
+      throw new EntryCursorError('cursor_expired');
+    }
     const embedding = options.queryEmbedding;
     const passageSpace = options.passageEmbeddingSpace;
     const passageEmbedding = !cursor && requestedMode !== 'lex' && embedding && passageSpace
@@ -919,14 +924,14 @@ export class JournalIndex {
       && usableVector(embedding, Number(this.meta('embed_dim')));
     if (embedding && (passageEmbedding || useLegacyVectors)) {
       const lex = requestedMode === 'hybrid'
-        ? this.searchLex(query, { ...filters, limit: SEMANTIC_CANDIDATES, synonyms: options.synonyms }) : [];
+        ? this.searchLex(query, lexicalQuery.match, { ...filters, limit: SEMANTIC_CANDIDATES }) : [];
       const semantic = passageEmbedding
         ? this.searchSemanticPassages(passageEmbedding, { ...filters, limit: SEMANTIC_CANDIDATES })
         : { hits: this.searchSemantic(embedding, { ...filters, limit: SEMANTIC_CANDIDATES }), passages: undefined };
       const hits = sortHits(requestedMode === 'semantic' ? semantic.hits : rrfMerge(lex, semantic.hits, SEMANTIC_CANDIDATES), sort);
       const id = randomUUID();
       snapshot = {
-        key, hits, expiresAt: now + 60_000, mode: requestedMode, query, synonyms: options.synonyms,
+        key, hits, expiresAt: now + 60_000, mode: requestedMode, lexicalQuery,
         lexicalFiles: new Set(lex.map(hit => hit.jsonFile)), semanticPassages: semantic.passages,
       };
       // Bound both lifetime and memory, even when callers repeatedly create new searches.
@@ -936,13 +941,13 @@ export class JournalIndex {
     }
     if (snapshot) return this.snapshotPage(cursor!.snapshot!, snapshot, offset, limit);
     // Offset paging is valid only while this index is unchanged. Never silently skip/duplicate after an edit.
-    const revision = this.meta('notes_revision') || '0';
+    const revision = (this.meta('notes_revision') || '0') + ':' + lexicalQuery.vocabulary;
     if (cursor && cursor.revision !== revision) throw new EntryCursorError('cursor_expired');
     const { extra, params } = this.filterSql(filters);
     let from = 'notes n'; let where = `1=1 ${extra}`; let args: (string | number)[] = params;
     let rank = '0'; let snippet = 'NULL';
     if (query) {
-      const match = buildFtsQuery(query, options.synonyms);
+      const match = lexicalQuery.match;
       if (match) {
         from = 'notes_fts JOIN notes n ON n.rowid = notes_fts.rowid';
         where = `notes_fts MATCH ? ${extra}`; args = [match, ...params];
@@ -962,7 +967,7 @@ export class JournalIndex {
     const order = (sort === 'relevance' && query ? 'rank ASC, ' : '') + `n.day ${direction}, n.basename ${direction}, n.json_file ${direction}`;
     const rows = this.db.prepare(`SELECT n.*, ${rank} AS rank, ${snippet} AS snippet FROM ${from} WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`)
       .all(...args, limit, offset) as (NoteRow & { rank: number; snippet?: string })[];
-    const evidenceFor = lexicalEvidenceFinder(query, options.synonyms, Boolean(query && from === 'notes n'));
+    const evidenceFor = lexicalEvidenceFinder(lexicalQuery, Boolean(query && from === 'notes n'));
     const items = rows.map(row => {
       const hit = toHit(row, Number(row.rank), { snippet: row.snippet || undefined });
       return query ? attachEvidence(hit, evidenceFor(hit)) : hit;
@@ -973,7 +978,7 @@ export class JournalIndex {
   }
 
   private snapshotPage(id: string, snapshot: RankedSnapshot, offset: number, limit: number): EntryPage {
-    const evidenceFor = lexicalEvidenceFinder(snapshot.query, snapshot.synonyms);
+    const evidenceFor = lexicalEvidenceFinder(snapshot.lexicalQuery);
     const items = snapshot.hits.slice(offset, offset + limit).map(hit => {
       const locator = snapshot.semanticPassages?.get(hit.jsonFile);
       if (locator && !this.db.prepare("SELECT 1 FROM notes WHERE json_file = ? AND folder <> 'trash'").get(hit.jsonFile)) {
@@ -993,6 +998,7 @@ export class JournalIndex {
 
   private searchLex(
     query: string,
+    match: string,
     options: {
       tags: string[];
       since?: string;
@@ -1004,10 +1010,8 @@ export class JournalIndex {
       mayDos?: MayDoFilter;
       entryFiles?: string[];
       limit: number;
-      synonyms?: string[];
     },
   ): IndexSearchHit[] {
-    const match = buildFtsQuery(query, options.synonyms);
     const { extra, params } = this.filterSql(options);
     if (match) {
       try {
@@ -1416,52 +1420,88 @@ export function cueIndexForQuery(body: string, query: string): number | null {
   return index >= 0 ? index : null;
 }
 
-type LexicalGroup = { term: string; exact: boolean }[];
+type LexicalGroup = { tokens: string[]; exact: boolean; match: string }[];
+type LexicalQueryPlan = { match: string; groups: LexicalGroup[]; filename: boolean; vocabulary: string };
+type WordSpan = { start: number; end: number };
+type LexicalSpan = WordSpan & { ranges: WordSpan[] };
 
-function foldedWord(word: string): string {
-  return word.toLowerCase().normalize('NFD').replace(/(\p{Script=Latin})\p{M}+/gu, '$1');
+function lexicalAlternative(tokens: string[], wholePhrase = false) {
+  const first = tokens[0];
+  const exact = wholePhrase || tokens.length > 1 || FTS_WORDS.has(first.toLowerCase());
+  return {
+    tokens: tokens.map(myWordKey),
+    exact,
+    match: exact ? '"' + tokens.join(' ') + '"' : first + '*',
+  };
 }
 
-function evidenceGroups(query: string, synonyms: string[]): LexicalGroup[] {
-  return [...new Set(queryTokens(query).map(token => token.toLowerCase()))].map(token =>
-    synonymGroupFor(token, synonyms)
-      .filter(alias => /^[\p{L}\p{N}\p{M}]+$/u.test(alias))
-      .map(alias => ({ term: foldedWord(alias), exact: FTS_WORDS.has(alias.toLowerCase()) })),
-  );
+function planLexicalQuery(query: string, synonyms: string[] = [], myWords: MyWordEntry[] = []): LexicalQueryPlan {
+  const filename = isFilenameQuery(query);
+  const managed = filename ? null : glossaryQueryParts(query, myWords);
+  const parts = managed ?? queryTokens(query).map(token => ({ token }));
+  const groups = parts.map(part => {
+    if ('spellings' in part) return part.spellings.map(tokens => lexicalAlternative(tokens, true));
+    const aliases = filename ? [part.token] : synonymGroupFor(part.token, synonyms);
+    return aliases.map(spelledTokens).filter(tokens => tokens.length).map(tokens => lexicalAlternative(tokens));
+  }).filter(group => group.length);
+  const joined = groups.map(group => {
+    const alternatives = [...new Set(group.map(option => option.match))];
+    return alternatives.length === 1 ? alternatives[0] : '(' + alternatives.join(' OR ') + ')';
+  }).join(' AND ');
+  const match = filename && joined ? '{basename} : ' + joined : joined;
+  return { match, groups, filename, vocabulary: managed ? createHash('sha256').update(match).digest('hex') : '' };
 }
 
-/** Find the narrowest span that accounts for every requested word group. */
-function lexicalSpan(text: string, groups: LexicalGroup[]): { start: number; end: number } | undefined {
+/** Find the narrowest span that accounts for every requested word or phrase. */
+function lexicalSpan(text: string, groups: LexicalGroup[]): LexicalSpan | undefined {
   if (!groups.length) return undefined;
-  const words: { start: number; groups: number[] }[] = [];
-  const counts = new Uint32Array(groups.length);
+  const longest = Math.max(...groups.flatMap(group => group.map(option => option.tokens.length)));
+  const recent: Array<{ term: string; start: number }> = [];
+  const latest: WordSpan[] = [];
   let missing = groups.length;
-  let left = 0;
-  let best: { start: number; end: number } | undefined;
+  let best: LexicalSpan | undefined;
   for (const match of text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)) {
-    const token = foldedWord(match[0]);
-    const matched: number[] = [];
-    for (let group = 0; group < groups.length; group += 1) {
-      if (groups[group].some(({ term, exact }) => exact ? token === term : token.startsWith(term))) {
-        matched.push(group);
-        if (counts[group]++ === 0) missing -= 1;
+    recent.push({ term: myWordKey(match[0]), start: match.index });
+    if (recent.length > longest) recent.shift();
+    const end = match.index + match[0].length;
+    let matched = false;
+    for (const [index, group] of groups.entries()) {
+      for (const option of group) {
+        const from = recent.length - option.tokens.length;
+        if (from < 0 || !option.tokens.every((term, i) => {
+          const word = recent[from + i].term;
+          return option.exact ? word === term : word.startsWith(term);
+        })) continue;
+        const start = recent[from].start;
+        if (!latest[index]) missing -= 1;
+        if (!latest[index] || start > latest[index].start) {
+          latest[index] = { start, end };
+          matched = true;
+        }
       }
     }
-    if (!matched.length) continue;
-    const end = match.index + match[0].length;
-    words.push({ start: match.index, groups: matched });
-    while (missing === 0) {
-      const first = words[left++];
-      if (!best || end - first.start < best.end - best.start) best = { start: first.start, end };
-      for (const group of first.groups) if (--counts[group] === 0) missing += 1;
+    if (matched && missing === 0) {
+      const start = Math.min(...latest.map(span => span.start));
+      if (!best || end - start < best.end - best.start) best = { start, end, ranges: [...latest] };
     }
   }
   return best;
 }
 
-function lexicalEvidenceFinder(query: string, synonyms: string[] = [], filenameFallback = false) {
-  if (filenameFallback || isFilenameQuery(query)) return (): SearchEvidence => ({ kind: 'filename' });
-  const groups = evidenceGroups(query, synonyms);
+function highlightRanges(span: LexicalSpan, from: number) {
+  const shared: Array<{ from: number; to: number }> = [];
+  for (const range of span.ranges.sort((a, b) => a.start - b.start)) {
+    const previous = shared.at(-1);
+    const current = { from: range.start - from, to: range.end - from };
+    if (previous && current.from <= previous.to) previous.to = Math.max(previous.to, current.to);
+    else shared.push(current);
+  }
+  return shared;
+}
+
+function lexicalEvidenceFinder(plan: LexicalQueryPlan, filenameFallback = false) {
+  if (filenameFallback || plan.filename) return (): SearchEvidence => ({ kind: 'filename' });
+  const { groups, vocabulary } = plan;
   return (hit: IndexSearchHit): SearchEvidence => {
     try {
       const json = JSON.parse(fs.readFileSync(hit.jsonFile, 'utf8')) as TranscriptionDocument;
@@ -1479,7 +1519,10 @@ function lexicalEvidenceFinder(query: string, synonyms: string[] = [], filenameF
           const reference = referenceForPassage(
             hit.jsonFile, json, source, cueIndex, passageQuoteRange(text, span.start, span.end), passages,
           );
-          if (reference) return { kind: 'passage', reference };
+          if (reference) {
+            if (vocabulary) return { kind: 'passage', reference, match: 'my-words', highlights: highlightRanges(span, reference.from) };
+            return { kind: 'passage', reference };
+          }
         }
       }
     } catch {
@@ -1509,24 +1552,8 @@ export function isFilenameQuery(query: string): boolean {
   return /\d{4}[-_.]\d{2}[-_.]\d{2}/.test(raw) || /\.(mp3|m4a|wav|webm|ogg|json)$/i.test(raw);
 }
 
-function ftsToken(token: string): string {
-  return FTS_WORDS.has(token.toLowerCase()) ? `"${token}"` : `${token}*`;
-}
-
-export function buildFtsQuery(query: string, extraTerms: string[] = []): string {
-  const filename = query.match(/^filename:\s*(.+)$/i);
-  const raw = filename ? filename[1] : query;
-  const looksLikeName = isFilenameQuery(query);
-  const tokens = queryTokens(raw);
-  if (!tokens.length) return '';
-  const parts = tokens.map((token) => {
-    if (looksLikeName) return ftsToken(token);
-    const group = synonymGroupFor(token, extraTerms);
-    if (group.length <= 1) return ftsToken(token);
-    return `(${group.map((alias) => ftsToken(alias)).join(' OR ')})`;
-  });
-  const joined = parts.join(' AND ');
-  return looksLikeName ? `{basename} : ${joined}` : joined;
+export function buildFtsQuery(query: string, extraTerms: string[] = [], myWords: MyWordEntry[] = []): string {
+  return planLexicalQuery(query, extraTerms, myWords).match;
 }
 
 export function yearMonthRange(year?: string, month?: string): { since?: string; until?: string } {

@@ -21,3 +21,5 @@ Trying a new cleanup model raises a different question. A polished reading can c
 ## 2026-12-21 · Pick up an earlier thought
 
 A synthetic recording had its drainage plan at the end. A generated chapter opened that passage, and a follow-up started from the saved moment carried the source back into the new recording before transcription was ready. The two paths made returning to a thought and continuing it part of the same flow. The next question is how useful these links become after people have built a few real chains of recordings. [Chapters and follow-up verification](docs/LOCAL_JOURNAL_UX_REVIEW.md#ux22-execution--2026-12-21)
+
+Recovering a stopped recording turned out to mean recovering its identity too. A synthetic test lost the response after the server accepted a follow-up. After a reload the draft still had its subject and could recover the existing receipt. The same pass gave the journal a place to remember spellings, so an earlier transcription can be found under its preferred spelling while the original words stay available for comparison. [Capture and vocabulary verification](docs/LOCAL_JOURNAL_UX_REVIEW.md#ux23-execution--2026-12-21)

@@ -551,6 +551,10 @@
     await runRemoteFilter();
   }
 
+  export function refreshWordMatches() {
+    if (indexReady && searching) return refreshResults();
+  }
+
   async function refreshPassageMatches(event) {
     if (requestBusy) return;
     const trigger = event.currentTarget;
@@ -1411,6 +1415,7 @@
 
                   on:extractmaydos={event => extractNoteMayDos(event.detail)}
                   on:versionchanged={() => hydrateNote(selectedFile).catch(error => detailError = error.message)}
+                  on:rememberspelling={event => dispatch('rememberspelling', event.detail)}
                   on:maydostatus={event => setMayDoStatus(event.detail.jsonFile, event.detail.id, event.detail.status)}
                 />
               {/key}{/if}

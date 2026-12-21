@@ -11,10 +11,11 @@
   import MayDoBackfill from './MayDoBackfill.svelte';
   import TagMaintenance from './TagMaintenance.svelte';
   import TranscriptionBatch from './TranscriptionBatch.svelte';
-  export let open=false, connected=false, noteFilter='all', section='General';
+  import MyWords from './MyWords.svelte';
+  export let open=false, connected=false, noteFilter='all', section='General', wordSuggestion=null;
   const dispatch=createEventDispatcher();
-  const sections=['General','Folders','Transcription','Cleanup and MayDos','Search','Data and maintenance','Integrations','About'];
-  const sectionIcons={General:'settings',Folders:'folder',Transcription:'waveform','Cleanup and MayDos':'maydos',Search:'search','Data and maintenance':'library',Integrations:'link',About:'info'};
+  const sections=['General','Folders','Transcription','My Words','Cleanup and MayDos','Search','Data and maintenance','Integrations','About'];
+  const sectionIcons={General:'settings',Folders:'folder',Transcription:'waveform','My Words':'transcript','Cleanup and MayDos':'maydos',Search:'search','Data and maintenance':'library',Integrations:'link',About:'info'};
   let content, maintenanceOpen = {};
   let cleanupPreviewOpen = false;
   let defaultModel = 'bark-pro', modelSaved = '';
@@ -93,7 +94,7 @@
   <div class="settings-layout"><nav aria-label="Settings sections">{#each sections as name}<button class="dw-btn-secondary" aria-current={section===name?'page':undefined} on:click={()=>chooseSection(name)}><AppIcon name={sectionIcons[name]} size={16}/>{name}</button>{/each}</nav><section class="settings-content" aria-label={section} bind:this={content}>
   {#if error}<p class="dw-error" role="alert">{error}</p><button class="dw-btn-secondary" on:click={refresh}>Retry loading Settings</button>{/if}
   {#if !settings}<p>Loading effective settings…</p>{:else}
-    <h3 class="dw-with-icon"><AppIcon name={sectionIcons[section]}/>{section}</h3>{#if !['General','Transcription','Search','Data and maintenance'].includes(section)}<p class="configuration-note dw-muted">Current configuration · edit the config file and restart to change settings. See Advanced below.</p>{/if}
+    <h3 class="dw-with-icon"><AppIcon name={sectionIcons[section]}/>{section}</h3>{#if !['General','Transcription','My Words','Search','Data and maintenance'].includes(section)}<p class="configuration-note dw-muted">Current configuration · edit the config file and restart to change settings. See Advanced below.</p>{/if}
     {#if section==='General'}<p>The library adapts to the window. Opening an entry keeps a compact list beside its reader. On a small screen, Back to entries returns to your list position.</p><p>Playback speed and Follow are reader controls. Filters and reader position are retained for this browser session. Reduced motion follows your system setting.</p><button class="dw-btn-secondary" on:click={()=>{open=false;dispatch('help');}}>Keyboard shortcuts and reading help</button>
     {:else if section==='Folders'}<p>Audio remains in your configured folders. Watch imports wait for writes to settle.</p>{#each settings.folders.roots as root}<p><code>{root.file}</code> {root.exists?'Available':'Missing · create the folder or correct watch.roots in config'}</p>{/each}<dl><dt>Browser import destination</dt><dd>{settings.folders.browserDropFolder}</dd><dt>Watch settle time</dt><dd>{settings.folders.settleMinutes} minutes</dd><dt>Browser settle time</dt><dd>{settings.folders.browserSettleMs} ms</dd><dt>Watch year folders</dt><dd>{settings.folders.recursiveYears?'Yes':'No'}</dd></dl>
     {:else if section==='Transcription'}
@@ -111,6 +112,8 @@
     {:else if section==='Cleanup and MayDos'}<p>Cleanup and action extraction send transcript text and tags to the configured model host. Saved transcripts and MayDos remain usable when this optional service is unavailable.</p>
       <button class="dw-btn-secondary dw-with-icon" disabled={busy||!connected} on:click={() => cleanupPreviewOpen = true}><AppIcon name="sparkles" size={16}/>Try on selected recordings…</button>
       <dl><dt>Configured host</dt><dd>{settings.cleanup.machine||'Not configured'}</dd><dt>Model</dt><dd>{settings.cleanup.cleanModel||'Not configured'}</dd><dt>MayDo extraction</dt><dd>{settings.cleanup.available?'Available':settings.cleanup.disabledReason}</dd><dt>Cleanup queue</dt><dd>{settings.cleanup.queue.active?'Enabled':'Disabled'}</dd><dt>Required for startup checks</dt><dd>{settings.cleanup.required?'Yes':'No · optional'}</dd><dt>Save model chats</dt><dd>{settings.cleanup.saveChats?'Enabled':'Disabled'}</dd></dl><p>New cleanup extracts possible actions as Suggested. Existing selections and statuses are preserved. Bulk extraction is under Data and maintenance.</p><button class="dw-btn-secondary" disabled={busy||!connected} on:click={checks}>Test configured services</button>
+    {:else if section==='My Words'}
+      <MyWords {connected} suggestion={wordSuggestion} on:change={() => dispatch('wordschange')} />
     {:else if section==='Search'}
       <h4>Find passages by meaning</h4>
       <p>Build a passage index to find, play or save a moment when you remember the idea in different words. Word search is available during indexing.</p>

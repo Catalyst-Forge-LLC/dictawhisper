@@ -29,7 +29,9 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dictawhisper-ux01-'));
 const answerFixture = process.env.DICTA_FIXTURE_ASK === '1';
 const cleanupPreviewFixture = process.env.DICTA_FIXTURE_CLEANUP_PREVIEW === '1';
 const continuityFixture = process.env.DICTA_FIXTURE_CONTINUITY === '1';
+const personalFixture = process.env.DICTA_FIXTURE_PERSONAL === '1';
 const meaningFixture = answerFixture || cleanupPreviewFixture || continuityFixture || process.env.DICTA_FIXTURE_MEANING === '1';
+const smallFixture = meaningFixture || personalFixture;
 const momentFixture = meaningFixture || process.env.DICTA_FIXTURE_MOMENTS === '1';
 config.watch.roots=[root]; config.watch.browserDropFolder=path.join(root,'captures');
 config.journal.search='lex';config.journal.index=path.join(root,'journal.sqlite');config.http.tailscale=false;config.http.port=17778;
@@ -103,7 +105,7 @@ const notes = new Map();
 const requests = [];
 const statuses = ['suggested', 'selected', 'done', 'dismissed'];
 const text = Array.from({ length: 100 }, (_, i) => `Passage ${i + 1}. Kitchen repair planning and a shared fixture journal. This is sample speech for testing reader position and navigation.`).join('\n\n');
-for (const i of meaningFixture ? [191, 194, 197] : Array.from({ length: 200 }, (_, index) => index)) {
+for (const i of smallFixture ? [191, 194, 197] : Array.from({ length: 200 }, (_, index) => index)) {
   const year = ['2010', '2025', '2026'][Math.floor(i / 67)];
   const day = `${year}-09-${String(i % 28 + 1).padStart(2, '0')}`;
   const file = path.join(root, year, '09', `${day}_Fixture ${String(i).padStart(3, '0')}${i === 199 ? ' A very long entry title about kitchen renovation and shared planning with enough detail to wrap across multiple lines on every reading pane' : ''}.json`);
@@ -125,6 +127,14 @@ for (const i of meaningFixture ? [191, 194, 197] : Array.from({ length: 200 }, (
     json.playbackCues = json.cleanedTranscription.split('\n\n').map((text,n) => ({text,start:n*5,end:n*5+5}));
   }
   if (i === 198) { delete json.cleanedTranscription; delete json.playbackCues; json.text = 'Original-only fixture text. Copying and reading work without cleanup.'; }
+  if (personalFixture && (i === 191 || i === 197)) {
+    const name = i === 191 ? 'Ellee Ochoa' : 'Ellee Ortiz';
+    json.displayTitle = i === 191 ? 'Name spelling fixture' : 'Different person fixture';
+    json.text = name + '. We discussed the drainage plan.';
+    json.segments = [{ text: name, start: 1, end: 4 }, { text: 'We discussed the drainage plan.', start: 4, end: 8 }];
+    delete json.cleanedTranscription;
+    delete json.playbackCues;
+  }
   if (momentFixture && i === 191) {
     json.displayTitle = 'Garage source fixture';
     json.segments = [
@@ -208,7 +218,7 @@ let fixtureTime = Date.now();
 const index = new JournalIndex(path.join(root, 'journal.sqlite'), { now: () => fixtureTime });
 setJournalIndex(index);index.rebuildFromRoots([root]);
 for(const [file,note] of notes)transcriptions[file]=note.transcriptionJson;
-if (!meaningFixture) {
+if (!smallFixture) {
   index.ensureVec(2, 'fixture');
   for (const row of index.rowsNeedingEmbed()) index.putEmbedding(row.rowid, [1, 0]);
 }
@@ -287,8 +297,9 @@ app.get('/tools/probe',(_req,res)=>res.json({running:false}));
 app.get('/notes/index', (req, res) => res.json({ notes: index.list({ all: req.query.all === '1', folder: req.query.folder }), paged: false }));
 app.get('/notes/years', (_req, res) => res.json({ years: index.years() }));
 app.get('/notes/tags', (_req, res) => res.json({ tags: index.tags({ includeSingletons: true }) }));
-if (meaningFixture) {
+if (smallFixture) {
   for (const route of apiRoutes.filter(route => ['/notes/stats', '/notes/search', '/tools/index/passages'].includes(route.path)
+    || (personalFixture && route.path === '/settings/my-words')
     || (answerFixture && route.path === '/notes/ask')
     || (continuityFixture && ['/notes/chapters', '/notes/follow-up'].includes(route.path))
     || (cleanupPreviewFixture && route.path.startsWith('/notes/cleanup-preview')))) {
@@ -388,6 +399,10 @@ app.post('/__fixture/advance',(req,res)=>{
 app.post('/__fixture/disconnect',(_req,res)=>{io.disconnectSockets(true);res.json({ok:true});});
 app.get('/',(req,res)=>{
   let html=fs.readFileSync(path.resolve('dist/ui/index.html'),'utf8');
+  if (personalFixture && req.query.unknownSave === '1') uploadMode = 'unknown';
+  if (personalFixture && req.query.draftStorage === 'quota') {
+    html = html.replace('</body>', '<script>for (const method of ["put","add"]) IDBObjectStore.prototype[method] = function () { throw new DOMException("Synthetic draft storage quota", "QuotaExceededError"); };</script></body>');
+  }
   if(req.query.captureCase){
     const mode=JSON.stringify(req.query.captureCase), bytes=JSON.stringify([...wav.subarray(0,44+16000)]);
     const script=`<script>const mode=${mode};let requests=0,stops=0;function report(){let out=document.querySelector('[data-fixture-media]');if(!out){out=document.createElement('output');out.dataset.fixtureMedia='true';out.style='position:fixed;bottom:0;left:0;font-size:10px;z-index:9999';document.body.append(out);}out.textContent='Fixture microphone requests '+requests+' · released '+stops;}Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>{requests++;report();if(mode!=='working')throw Object.assign(new Error('Fixture microphone'),{name:mode==='denied'?'NotAllowedError':'NotFoundError'});return {getTracks:()=>[{stop:()=>{stops++;report();}}]};}}});window.MediaRecorder=class{state='inactive';mimeType='audio/wav';start(){this.state='recording';}stop(){this.state='inactive';queueMicrotask(()=>{this.ondataavailable?.({data:new Blob([new Uint8Array(${bytes})],{type:'audio/wav'})});this.onstop?.();});}};window.addEventListener('DOMContentLoaded',report);</script>`;

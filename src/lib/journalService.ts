@@ -22,6 +22,7 @@ import {
   type EmbedResolution,
   type EmbedSettings,
 } from './journalEmbedLib.ts';
+import { readMyWordsEntriesForUse } from './myWordsLib.ts';
 
 const EMBED_RETRY_MS = 60_000;
 const MODEL_INVENTORY_TTL_MS = 10_000;
@@ -407,7 +408,8 @@ async function resolvePageSearch(options: EntryPageOptions, signal?: AbortSignal
   const query = String(options.query || '').trim();
   const requested = isFilenameQuery(query) ? 'lex' : options.mode || config.journal.search;
   const resolved = { ...options, mode: requested, queryEmbedding: null, passageEmbeddingSpace: null,
-    synonyms: config.whisper.promptTerms };
+    synonyms: config.whisper.promptTerms,
+    myWords: query && !isFilenameQuery(query) ? readMyWordsEntriesForUse() : [] };
   // Continuation reads a stable snapshot; it must never make another model call.
   if (options.cursor || requested === 'lex' || !query) return resolved;
   const index = requireJournal();
