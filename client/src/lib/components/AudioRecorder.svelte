@@ -34,13 +34,13 @@
       draftStatus = 'saved';
       followUp = saved.followUp;
       subject = saved.subject;
-      session.restoreDraft(saved.blob, saved.elapsed);
+      session.restoreDraft(saved.blob, saved.elapsed, saved.filename);
     } catch { /* The recorder still works when this browser cannot provide draft storage. */ }
     finally { if (alive) recovering = false; }
   }
   function persistDraft() {
     if (!capture.draft?.size || !draftIdentity) return;
-    const draft = { blob: capture.draft, uploadId: draftIdentity, elapsed: capture.elapsed, followUp, subject };
+    const draft = { blob: capture.draft, filename: capture.draft.name, uploadId: draftIdentity, elapsed: capture.elapsed, followUp, subject };
     const version = ++draftWrite;
     draftStatus = 'writing';
     draftNotice = '';

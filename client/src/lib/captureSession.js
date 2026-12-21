@@ -6,6 +6,14 @@ export function microphoneFailure(error, secure = true) {
   return error?.message || 'Recording is unavailable in this browser. Import audio instead.';
 }
 
+function recordingFilename(startedAt) {
+  const date = new Date(startedAt);
+  const twoDigits = value => String(value).padStart(2, '0');
+  const day = [String(date.getFullYear()).padStart(4, '0'), twoDigits(date.getMonth() + 1), twoDigits(date.getDate())].join('-');
+  const time = [date.getHours(), date.getMinutes(), date.getSeconds()].map(twoDigits).join('-');
+  return `${day}_${time}_Recording.webm`;
+}
+
 /** Media lifecycle never implies Save. Inject adapters to exercise denial/stop/teardown without hardware. */
 export function createCaptureSession({ media, Recorder, onChange = () => {}, now = Date.now, secure = true } = {}) {
   let recorder, stream, chunks = [], destroyed = false, intent = '', openedAt = 0, generation=0;
@@ -16,8 +24,9 @@ export function createCaptureSession({ media, Recorder, onChange = () => {}, now
     get state() { return state; },
     get stream() { return stream; },
     tick() { if (state.phase === 'recording') update({ elapsed: now() - openedAt }); },
-    restoreDraft(draft, elapsed = 0) {
-      if (destroyed || state.phase !== 'idle' || !(draft instanceof Blob) || !draft.size) return false;
+    restoreDraft(blob, elapsed = 0, filename = '') {
+      if (destroyed || state.phase !== 'idle' || !(blob instanceof Blob) || !blob.size) return false;
+      const draft = filename && blob.name !== filename ? new File([blob], filename, { type: blob.type }) : blob;
       update({ phase: 'draft', draft, elapsed, error: '' });
       return true;
     },
@@ -32,16 +41,20 @@ export function createCaptureSession({ media, Recorder, onChange = () => {}, now
         if (destroyed || request!==generation) { granted.getTracks().forEach(track=>track.stop()); return; }
         stream=granted;
         recorder = new Recorder(stream); chunks = []; intent = '';
+        let filename;
         recorder.ondataavailable = event => { if (!destroyed && request===generation && event.data?.size) chunks.push(event.data); };
         recorder.onstop = () => {
           if (request!==generation) return;
           release();
           if (destroyed || intent !== 'draft') { chunks = []; return; }
-          const draft = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }); chunks = [];
+          const draft = new File(chunks, filename, { type: recorder.mimeType || 'audio/webm' }); chunks = [];
           update({ phase: 'draft', draft, elapsed: now() - openedAt, error: draft.size ? '' : 'No audio was captured. Discard and try again.' });
         };
         recorder.onerror = event => { if(request!==generation)return; intent = 'discard'; release(); update({ phase: 'idle', error: microphoneFailure(event.error, secure) }); };
-        recorder.start(); openedAt = now(); update({ phase: 'recording', elapsed: 0 });
+        recorder.start();
+        openedAt = now();
+        filename = recordingFilename(openedAt);
+        update({ phase: 'recording', elapsed: 0 });
       } catch (error) { if(request!==generation)return; release(); if (!destroyed) update({ phase: 'idle', error: microphoneFailure(error, secure) }); }
     },
     stop() { if (state.phase !== 'recording') return; intent = 'draft'; update({ phase: 'stopping' }); recorder.stop(); },

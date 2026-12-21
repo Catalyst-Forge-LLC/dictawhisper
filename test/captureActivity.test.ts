@@ -60,9 +60,22 @@ test('restoring a stopped draft preserves its elapsed time and never requests th
   session.discard();
   assert.equal(session.state.draft, null);
 });
+test('a recording stopped after midnight keeps the local day and time it started', async () => {
+  let timestamp = new Date(2026, 11, 21, 23, 59, 58).getTime();
+  const session = createCaptureSession({ ...hardware(), now: () => timestamp });
+  await session.start();
+  timestamp += 4500;
+  session.stop();
+  await turn();
+  assert.equal(session.state.elapsed, 4500);
+  assert.equal((session.state.draft as File).name, '2026-12-21_23-59-58_Recording.webm');
+  assert.equal(session.state.draft?.type, 'audio/wav');
+  session.destroy();
+});
 test('Open and Save after an unknown upload use the stored identity without posting audio twice', async () => {
   const draft = new Blob(['retained audio'], { type: 'audio/wav' });
   const identity = 'restored-draft-identity';
+  const filename = '2026-12-21_23-59-58_Recording.webm';
   const link = { entryId: 'earlier-entry', momentId: 'earlier-moment', subject: 'Follow up' };
   const calls: string[] = [];
   let committed = false;
@@ -77,18 +90,21 @@ test('Open and Save after an unknown upload use the stored identity without post
     const form = options.body as FormData;
     assert.equal(form.get('uploadId'), identity);
     assert.equal(form.get('followUp'), JSON.stringify(link));
-    assert.equal(await (form.get('file') as Blob).text(), await draft.text());
+    const audio = form.get('file') as File;
+    assert.equal(audio.name, filename);
+    assert.equal(await audio.text(), await draft.text());
     committed = true;
     return new Response('response lost', { status: 202 });
   };
   const beforeReload = createCaptureSession(hardware());
-  beforeReload.restoreDraft(draft, 2350);
+  beforeReload.restoreDraft(draft, 2350, filename);
   await beforeReload.save(blob => uploadAudioWithReceipt(blob, identity, link, request));
-  assert.equal(beforeReload.state.draft, draft);
+  assert.equal((beforeReload.state.draft as File).name, filename);
   beforeReload.destroy();
 
   const afterReload = createCaptureSession(hardware());
-  afterReload.restoreDraft(draft, 2350);
+  afterReload.restoreDraft(draft, 2350, filename);
+  assert.equal((afterReload.state.draft as File).name, filename);
   await afterReload.save(blob => uploadAudioWithReceipt(blob, identity, link, request));
   assert.equal(afterReload.state.phase, 'accepted');
   assert.equal(afterReload.state.draft, null);

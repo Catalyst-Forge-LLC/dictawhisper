@@ -3,10 +3,11 @@ const STORE = 'recording-draft';
 const METADATA = 'metadata';
 const AUDIO = 'audio';
 
-function draftMetadata({ uploadId, elapsed, followUp, subject }) {
+function draftMetadata({ uploadId, elapsed, followUp, subject, filename }) {
   return {
     uploadId,
     elapsed: Math.max(0, Number(elapsed) || 0),
+    filename: typeof filename === 'string' ? filename : '',
     subject: String(subject || '').slice(0, 160),
     followUp: followUp ? Object.fromEntries(
       ['file', 'entryId', 'momentId', 'title', 'quote']
