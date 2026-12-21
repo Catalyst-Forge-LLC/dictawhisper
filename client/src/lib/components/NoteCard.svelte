@@ -5,6 +5,7 @@
   import { displayName, markPreview } from '../markPreview.js';
   import MayDoReview from './MayDoReview.svelte';
   import AudioImprovementDialog from './AudioImprovementDialog.svelte';
+  import CleanupPreviewDialog from './CleanupPreviewDialog.svelte';
   import { audioReviews } from '../audioReviewState.js';
   export let connected = false, saveMayDoStatus, extractMayDos;
   import { stageCopy } from '../activityState.js';
@@ -65,6 +66,7 @@
   let titleSaving = false;
   let moreOpen = false;
   let improveAudioOpen = false;
+  let compareCleanupOpen = false;
   let reviewAttemptId = '', reviewTrigger;
   $: review = $audioReviews[transcription.jsonFile];
   $: pendingVersions = review?.pending || [];
@@ -146,6 +148,9 @@
   }
   $: presentation = entryPresentation(transcription);
   $: original = !cleaned || showRaw;
+  $: cleanupSource = transcription.transcriptionJson;
+  $: canPreviewCleanup = Boolean(typeof cleanupSource?.text === 'string' && cleanupSource.text.trim()
+    || Array.isArray(cleanupSource?.segments) && cleanupSource.segments.some(segment => typeof segment?.text === 'string' && segment.text.trim()));
   $: cleanupRunning = ['queued_cleanup', 'cleaning'].includes(activityItem?.stage);
   $: cleanupFailed = Boolean(transcription.transcriptionJson?.cleanupError && transcription.transcriptionJson.cleanupError !== 'skipped');
   function createReadable() {
@@ -621,7 +626,7 @@
       <div class="reader-command-row">
       <div class="detail-tabs" role="group" aria-label="Entry sections">
         <button class="dw-with-icon" class:is-on={detailTab === 'transcript'} aria-pressed={detailTab === 'transcript'} on:click={() => chooseTab('transcript')}><AppIcon name="transcript" size={16}/>Transcript</button>
-        <button class="dw-with-icon" class:is-on={detailTab === 'maydos'} aria-pressed={detailTab === 'maydos'} on:click={() => chooseTab('maydos')} title="Count of Suggested and Selected actions; all saved actions are available here"><AppIcon name="maydos" size={16}/>MayDos <span>{activeMayDoCount(transcription.transcriptionJson)} / {mayDoCounts(transcription.transcriptionJson).mayDoTotalCount}</span>{#if transcription.transcriptionJson?.mayDoError} !{/if}</button>
+        <button class="dw-with-icon" class:is-on={detailTab === 'maydos'} aria-pressed={detailTab === 'maydos'} data-maydos-tab on:click={() => chooseTab('maydos')} title="Count of Suggested and Selected actions; all saved actions are available here"><AppIcon name="maydos" size={16}/>MayDos <span>{activeMayDoCount(transcription.transcriptionJson)} / {mayDoCounts(transcription.transcriptionJson).mayDoTotalCount}</span>{#if transcription.transcriptionJson?.mayDoError} !{/if}</button>
         <button class="dw-with-icon" class:is-on={detailTab === 'tags'} aria-pressed={detailTab === 'tags'} on:click={() => chooseTab('tags')}><AppIcon name="tags" size={16}/>Tags <span>{tags.length}</span></button>
       </div>
 
@@ -643,6 +648,7 @@
           {#if searchMatches.length}<div class="menu-group"><p>{searchMatches.length} matching passages</p><button class="menu-action" on:click={() => { stepSearch(-1); moreOpen = false; }}><AppIcon name="left"/><span>Previous search match</span></button><button class="menu-action" on:click={() => { stepSearch(1); moreOpen = false; }}><AppIcon name="chevron"/><span>Next search match</span></button></div>{/if}
           <div class="menu-group">
             <button class="menu-action" disabled={busy} on:click={event => { closeActions(); openAudioReview(event, pendingVersions[0]?.id || ''); reviewTrigger = moreButton; }}><AppIcon name="waveform"/><span>{onlyBarkComparisons ? 'Review Bark transcript…' : pendingVersions.length ? 'Review new transcript…' : 'Improve audio & retranscribe…'}</span></button>
+            <button class="menu-action" disabled={busy || !connected || !canPreviewCleanup} on:click={() => { closeActions(); compareCleanupOpen = true; }}><AppIcon name="sparkles"/><span>Compare cleanup…</span></button>
             <button class="menu-action" disabled={busy || cleanupRunning} on:click={() => { closeActions(); createReadable(); }}><AppIcon name="refresh"/><span>{cleaned ? 'Reprocess readable transcript' : 'Create readable transcript'}</span></button>
             <button class="menu-action" disabled={busy} on:click={() => { closeActions(); dispatch('skip', transcription.jsonFile); }}><AppIcon name="skip"/><span>Skip cleanup</span></button>
             <details class="processing-details"><summary class="menu-action"><AppIcon name="info"/><span>Processing details</span><span class="disclosure-chevron"><AppIcon name="chevron" size={14}/></span></summary><div class="processing-content"><p>{presentation.path}</p><p>{presentation.dateLabel}{presentation.precision === 'month' ? ' · Month precision; no recording day is known.' : ''}</p>{#if presentation.sequence}<p>Recording {presentation.sequence}</p>{/if}{#if audioDuration != null}<p>Audio duration {formatTime(audioDuration)}</p>{/if}{#if transcription.transcriptionJson?.elapsed}<p>Processing time {transcription.transcriptionJson.elapsed}</p>{/if}{#if cleanedBy}<p>Cleaned {cleanedBy}</p>{/if}</div></details>
@@ -758,6 +764,13 @@
   {/if}
 </article>
 {#if expanded && improveAudioOpen}<AudioImprovementDialog file={transcription.jsonFile} initialAttemptId={reviewAttemptId} on:cleanup={createReadable} on:changed={() => { void audioReviews.refresh(); dispatch('versionchanged'); }} on:close={() => { improveAudioOpen = false; void audioReviews.refresh(); tick().then(() => (reviewTrigger?.isConnected ? reviewTrigger : moreButton)?.focus({ preventScroll: true })); }} />{/if}
+{#if expanded && compareCleanupOpen}
+  <CleanupPreviewDialog file={transcription.jsonFile} title={presentation.title} {connected}
+    on:changed={() => dispatch('versionchanged')}
+    on:close={() => compareCleanupOpen = false}
+    on:settings={() => { compareCleanupOpen = false; dispatch('configurecleanup'); }}
+    on:reviewmaydos={() => { compareCleanupOpen = false; chooseTab('maydos'); tick().then(() => card?.querySelector('[data-maydos-tab]')?.focus({ preventScroll: true })); }}/>
+{/if}
 
 <style lang="scss">
   .review-badge { display: inline-flex; align-items: center; gap: 5px; color: var(--dw-accent-bright); font-size: 12px; }

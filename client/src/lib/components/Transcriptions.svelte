@@ -636,7 +636,7 @@
   $: canAskResults = Boolean(connected && searching && !requestBusy && !browseBusy && committedKey === searchKey && visibleItems.length && pageParams);
 
   $: selectedActivity = activityItems.find(item=>item.jsonFile===selectedFile) || (pendingItem?.jsonFile===selectedFile ? pendingItem : null);
-  $: if(indexReady && entryIntent && entryIntent.intentId!==handledIntent){handledIntent=entryIntent.intentId;void openEntry(entryIntent.jsonFile,{focus:true});}
+  $: if(indexReady && entryIntent && entryIntent.intentId!==handledIntent){handledIntent=entryIntent.intentId;void openEntry({file:entryIntent.jsonFile,tab:entryIntent.tab},{focus:true});}
   $: if(indexReady && selectedActivity?.hasTranscript && selectedNote?.transcriptionJson?._pending && !reconcilingPending && reconciledVersion!==selectedActivity.id+':'+selectedActivity.updatedAt) reconcilePending(selectedActivity);
   async function reconcilePending(item){reconciledVersion=item.id+':'+item.updatedAt;reconcilingPending=true;saveReader(true);restoringReader=true;try{await hydrateNote(item.jsonFile);await tick();if(selectedFile===item.jsonFile)detailScroll.scrollTop=readerState.scroll;}catch(error){if(selectedFile===item.jsonFile)detailError=error.message;}finally{if(selectedFile===item.jsonFile)restoringReader=false;reconcilingPending=false;}}
 

@@ -8,7 +8,7 @@ import {
 import { JournalAnswerModelError, resolveJournalAnswerModel } from './lib/journalAnswerModelLib.ts';
 import { noteSearchOptions } from './lib/noteSearchParams.ts';
 import { MAX_PASSAGE_QUOTE } from './lib/passageEvidenceLib.ts';
-import { q } from './lib/queueLib.ts';
+import { beginInteractiveModelWork, q } from './lib/queueLib.ts';
 import type { JournalAnswer } from './shared/journalAnswer.ts';
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
@@ -148,6 +148,7 @@ export function createJournalAnswerRoutes() {
           return;
         }
         answerInProgress = true;
+        const releasePriority = beginInteractiveModelWork();
         const { signal, release } = disconnectSignal(res);
         try {
           const { model, host, generate } = await resolveJournalAnswerModel(signal);
@@ -196,6 +197,7 @@ export function createJournalAnswerRoutes() {
           if (!signal.aborted) sendAnswerError(res, error);
         } finally {
           release();
+          releasePriority();
           answerInProgress = false;
         }
       },

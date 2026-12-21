@@ -45,6 +45,7 @@ import { audioRevisionFor, passageRevisionsFor } from './lib/passageEvidenceLib.
 import { listMoments, openMoment, removeMoment, saveMoment, SavedMomentError } from './lib/savedMomentLib.ts';
 import { noteSearchOptions, queryFlag } from './lib/noteSearchParams.ts';
 import { createJournalAnswerRoutes } from './journalAnswerRoutes.ts';
+import { cleanupPreviewRoutes } from './cleanupPreviewRoutes.ts';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -81,6 +82,7 @@ export const apiRoutes = [
   ...audioRescueRoutes,
   ...createTranscriptionBatchRoutes(),
   ...createJournalAnswerRoutes(),
+  ...cleanupPreviewRoutes,
   { path: '/notes/moments', method: 'GET', handler: momentHandler((req) => listMoments(req.query)) },
   { path: '/notes/moments/open', method: 'GET', handler: momentHandler((req) => ({ moment: openMoment(req.query) })) },
   { path: '/notes/moments', method: 'POST', handler: momentHandler((req) => ({ moment: saveMoment(req.body) })) },

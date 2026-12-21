@@ -54,7 +54,7 @@
   </main>
   <ActivityDrawer bind:open={activityOpen} snapshot={activitySnapshot} loadError={connectionError} {connected} on:refresh={refreshActivity} on:openentry={event=>openActivityEntry(event.detail)} />
   <HelpDrawer bind:open={helpOpen} on:settings={()=>{settingsSection='General';toolsOpen=true;}} />
-  <SettingsDrawer bind:open={toolsOpen} bind:section={settingsSection} bind:noteFilter {connected} on:help={()=>helpOpen=true} on:activity={()=>activityOpen=true} on:job={event=>activitySnapshot={...activitySnapshot,mayDoBackfill:event.detail}} on:passagechange={()=>passageSettingsVersion+=1} />
+  <SettingsDrawer bind:open={toolsOpen} bind:section={settingsSection} bind:noteFilter {connected} on:help={()=>helpOpen=true} on:activity={()=>activityOpen=true} on:job={event=>activitySnapshot={...activitySnapshot,mayDoBackfill:event.detail}} on:passagechange={()=>passageSettingsVersion+=1} on:reviewmaydos={event=>openActivityEntry({jsonFile:event.detail.file,tab:'maydos'})} />
   <MayDoBackfillDialog bind:open={backfillOpen} {connected} on:change={event => activitySnapshot = { ...activitySnapshot, mayDoBackfill: event.detail }} />
 </div>
 

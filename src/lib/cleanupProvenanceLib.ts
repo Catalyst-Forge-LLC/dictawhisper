@@ -26,9 +26,11 @@ function asRecord(value: unknown): CleanupRecord | null {
   const text = String(row.text || '').trim();
   if (!text) return null;
   const out: CleanupRecord = { text };
+  if (typeof row.versionId === 'string' && row.versionId.trim()) out.versionId = row.versionId;
   if (typeof row.createdAt === 'string' && row.createdAt.trim()) out.createdAt = row.createdAt;
   if (typeof row.model === 'string' && row.model.trim()) out.model = row.model;
   if (typeof row.host === 'string' && row.host.trim()) out.host = row.host;
+  if (row.backend === 'ollama' || row.backend === 'openai') out.backend = row.backend;
   if (typeof row.promptVersion === 'number' && Number.isFinite(row.promptVersion)) {
     out.promptVersion = row.promptVersion;
   }
@@ -74,6 +76,8 @@ export function applyCleanupProvenance(
   };
   if (next.model) cleanup.model = next.model;
   if (next.host) cleanup.host = next.host;
+  if (next.versionId) cleanup.versionId = next.versionId;
+  if (next.backend) cleanup.backend = next.backend;
   json.cleanup = cleanup;
   json.cleanedTranscription = cleanup.text;
   if (typeof next.promptVersion === 'number') json.promptVersion = next.promptVersion;

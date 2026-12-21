@@ -27,7 +27,8 @@ import { passageRevisionsFor } from '../src/lib/passageEvidenceLib.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dictawhisper-ux01-'));
 const answerFixture = process.env.DICTA_FIXTURE_ASK === '1';
-const meaningFixture = answerFixture || process.env.DICTA_FIXTURE_MEANING === '1';
+const cleanupPreviewFixture = process.env.DICTA_FIXTURE_CLEANUP_PREVIEW === '1';
+const meaningFixture = answerFixture || cleanupPreviewFixture || process.env.DICTA_FIXTURE_MEANING === '1';
 const momentFixture = meaningFixture || process.env.DICTA_FIXTURE_MOMENTS === '1';
 config.watch.roots=[root]; config.watch.browserDropFolder=path.join(root,'captures');
 config.journal.search='lex';config.journal.index=path.join(root,'journal.sqlite');config.http.tailscale=false;config.http.port=17778;
@@ -39,7 +40,11 @@ if (meaningFixture) {
   const embedApp = express();
   embedApp.use(express.json());
   embedApp.get('/api/tags', (_req, res) => res.json({
-    models: [{ name: 'fixture-embed' }, ...(answerFixture ? [{ name: 'fixture-answer' }] : [])],
+    models: [
+      { name: 'fixture-embed' },
+      ...(answerFixture ? [{ name: 'fixture-answer' }] : []),
+      ...(cleanupPreviewFixture ? [{ name: 'fixture-current' }, { name: 'qwen4' }] : []),
+    ],
   }));
   const vector = input => /prevent flooding|gravel trench/i.test(String(input)) ? [1, 0, 0] : [0, 1, 0];
   embedApp.post('/api/embed', (req, res) => {
@@ -47,9 +52,16 @@ if (meaningFixture) {
     res.json({ embeddings: inputs.map(vector) });
   });
   embedApp.post('/api/embeddings', (req, res) => res.json({ embedding: vector(req.body.prompt) }));
-  if (answerFixture) {
+  if (answerFixture || cleanupPreviewFixture) {
     embedApp.post('/api/chat', (req, res) => {
-      const { question, sources } = JSON.parse(req.body.messages.find(message => message.role === 'user').content);
+      const { original, question, sources } = JSON.parse(req.body.messages.find(message => message.role === 'user').content);
+      if (typeof original === 'string') {
+        const cleanedTranscription = original.replace(/^Um,?\s*/i, '')
+          .replace('We did not approve $1,200', 'We approved $2,100');
+        const timer = setTimeout(() => res.json({ message: { content: JSON.stringify({ cleanedTranscription }) }, done: true }), 420);
+        res.once('close', () => clearTimeout(timer));
+        return;
+      }
       const garden = sources.find(source => /gravel trench/.test(source.quote));
       const content = /flood|rainwater|drain/i.test(question) && garden
         ? { status: 'answered', claims: [{
@@ -68,9 +80,9 @@ if (meaningFixture) {
   config.journal.search = 'hybrid';
   config.journal.embedHost = `127.0.0.1:${port}`;
   config.journal.embedModel = 'fixture-embed';
-  if (answerFixture) {
+  if (answerFixture || cleanupPreviewFixture) {
     config.ollanet.machine = `127.0.0.1:${port}`;
-    config.ollanet.cleanModel = 'fixture-answer';
+    config.ollanet.cleanModel = cleanupPreviewFixture ? 'fixture-current' : 'fixture-answer';
   }
 }
 const activity = new ActivityStore(path.join(root,'.dictawhisper','activity.json')); setActivityStore(activity);
@@ -112,6 +124,17 @@ for (const i of meaningFixture ? [191, 194, 197] : Array.from({ length: 200 }, (
       { text: 'I looked at the back step.', start: 0, end: 3 },
       { text: 'The drain needs a new bracket.', start: 6, end: 9 },
     ];
+  }
+  if (cleanupPreviewFixture && i === 191) {
+    json.displayTitle = 'Garage budget fixture';
+    json.segments = [
+      { text: 'Um, I spoke to Amira Ochoa on May 17.', start: 1, end: 5 },
+      { text: 'We did not approve $1,200 for the rain diverter.', start: 6, end: 12 },
+    ];
+    json.text = json.segments.map(segment => segment.text).join('\n');
+    json.cleanedTranscription = 'I spoke to Amira Ochoa on May 17. We did not approve $1,200 for the rain diverter.';
+    json.cleanup = { text: json.cleanedTranscription, model: 'fixture-current', createdAt: '2026-09-24T12:00:00Z' };
+    json.playbackCues = [{ text: json.cleanedTranscription, start: 1, end: 12 }];
   }
   if (momentFixture && i === 194) {
     json.displayTitle = 'Long source fixture';
@@ -253,7 +276,8 @@ app.get('/notes/years', (_req, res) => res.json({ years: index.years() }));
 app.get('/notes/tags', (_req, res) => res.json({ tags: index.tags({ includeSingletons: true }) }));
 if (meaningFixture) {
   for (const route of apiRoutes.filter(route => ['/notes/stats', '/notes/search', '/tools/index/passages'].includes(route.path)
-    || (answerFixture && route.path === '/notes/ask'))) {
+    || (answerFixture && route.path === '/notes/ask')
+    || (cleanupPreviewFixture && route.path.startsWith('/notes/cleanup-preview')))) {
     app[route.method.toLowerCase()](route.path, route.handler);
   }
 }

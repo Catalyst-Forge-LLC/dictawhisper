@@ -1,26 +1,7 @@
 export { CLEAN_PROMPT_VERSION } from '../types/transcription.ts';
 import { MAY_DO_INSTRUCTIONS } from './mayDos.ts';
 
-export function buildCleanTranscriptionPrompt(rawText: string, preferredTags: string[] = []): string {
-  const preferred =
-    preferredTags.length > 0
-      ? `
-<PREFERRED_TAGS>
-When a topic already has a tag below, reuse it instead of inventing a close variant (plural, hyphen, or synonym).
-Only add a new tag when none of these cover the topic.
-${preferredTags.join(', ')}
-</PREFERRED_TAGS>
-`
-      : '';
-
-  return `
-<AGENT_ROLE>
-You are an expert transcription editor specializing in audio journals.
-Clean the raw Whisper transcript in RAW_TRANSCRIPTION so it is readable, then return cleanedTranscription, tags, and mayDos.
-This is a cleanup pass only. It is not a summary, rewrite, or interpretation.
-</AGENT_ROLE>
-
-<KEY_RULES>
+export const CLEAN_TRANSCRIPT_EDITING_RULES = `<KEY_RULES>
 - Keep every idea, fact, name, number, emotion, and tangent. Length is not a concern.
 - Do not add information. Do not guess what the speaker probably meant.
 - If a phrase is garbled, implausible, or only half a word, leave those words as they appear. Do not replace them with a fluent guess.
@@ -48,7 +29,28 @@ Raw: "I like the blue one\nit looks like rain\ndo you know the address"
 Cleaned: "I like the blue one. It looks like rain. Do you know the address?"
 Raw: "I was going to\ncall the office\nbut they're basically"
 Cleaned: "I was going to call the office, but they're basically…"
-</PUNCTUATION_EXAMPLES>
+</PUNCTUATION_EXAMPLES>`;
+
+export function buildCleanTranscriptionPrompt(rawText: string, preferredTags: string[] = []): string {
+  const preferred =
+    preferredTags.length > 0
+      ? `
+<PREFERRED_TAGS>
+When a topic already has a tag below, reuse it instead of inventing a close variant (plural, hyphen, or synonym).
+Only add a new tag when none of these cover the topic.
+${preferredTags.join(', ')}
+</PREFERRED_TAGS>
+`
+      : '';
+
+  return `
+<AGENT_ROLE>
+You are an expert transcription editor specializing in audio journals.
+Clean the raw Whisper transcript in RAW_TRANSCRIPTION so it is readable, then return cleanedTranscription, tags, and mayDos.
+This is a cleanup pass only. It is not a summary, rewrite, or interpretation.
+</AGENT_ROLE>
+
+${CLEAN_TRANSCRIPT_EDITING_RULES}
 
 <TOPIC_TAGS>
 Generate topic tags based solely on the content. Tags MUST:

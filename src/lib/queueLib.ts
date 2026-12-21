@@ -3,6 +3,16 @@ import { activity } from './activityLib.ts';
 import { Queue, type QueueConfig } from '../classes/Queue.ts';
 
 export let q: Record<string, Queue> = {};
+let interactiveModelWork = 0;
+
+export function beginInteractiveModelWork() {
+  interactiveModelWork += 1;
+  return () => { interactiveModelWork -= 1; };
+}
+
+export function previewModelShouldWait() {
+  return interactiveModelWork > 0 || [q.transcription, q.processing].some(queue => queue && !queue.idle());
+}
 
 export function initQueues(queues: Record<string, QueueConfig>): void {
   if (!queues || typeof queues !== 'object') {

@@ -48,9 +48,11 @@ export type PlaybackCue = {
 /** How one cleanup pass was produced. Current text is also in `cleanedTranscription`. */
 export type CleanupRecord = {
   text: string;
+  versionId?: string;
   createdAt?: string;
   model?: string;
   host?: string;
+  backend?: 'ollama' | 'openai';
   promptVersion?: number;
   dictawhisperVersion?: string;
 };

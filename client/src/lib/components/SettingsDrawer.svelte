@@ -2,6 +2,7 @@
   import AppIcon from './AppIcon.svelte';
   import {tick,onDestroy,createEventDispatcher} from 'svelte';
   import CleanupRetries from './CleanupRetries.svelte';
+  import CleanupPreviewDialog from './CleanupPreviewDialog.svelte';
   import {copyTranscriptText} from '../entryPresentation.js';
   import {passageCountLabel, passageStateLabel} from '../passageSearchPresentation.js';
   let copyFeedback='';
@@ -15,6 +16,7 @@
   const sections=['General','Folders','Transcription','Cleanup and MayDos','Search','Data and maintenance','Integrations','About'];
   const sectionIcons={General:'settings',Folders:'folder',Transcription:'waveform','Cleanup and MayDos':'maydos',Search:'search','Data and maintenance':'library',Integrations:'link',About:'info'};
   let content, maintenanceOpen = {};
+  let cleanupPreviewOpen = false;
   let defaultModel = 'bark-pro', modelSaved = '';
   function chooseSection(name){section=name;error='';message='';if(content)content.scrollTop=0;}
   let dialog,priorFocus,settings=null,health=null,stats=null,probe=null,error='',message='',busy=false,timer,markSelected={},markConfirm=false;
@@ -79,7 +81,7 @@
   async function checks(){busy=true;error='';try{const response=await fetch('/health?fresh=1');const data=await response.json();if(!Array.isArray(data.checks))throw new Error(data.error||'Could not run diagnostics.');health=data;}catch(e){error=e.message;}finally{busy=false;}}
   async function scan(){markConfirm=false;markSelected={};await action('/tools/probe',{apply:false});timer=setInterval(async()=>{if(!open){clearInterval(timer);return;}try{probe=await fetchJson('/tools/probe');if(!probe.running)clearInterval(timer);}catch(e){error=e.message;clearInterval(timer);}},1500);}
   $: if(dialog&&open&&!dialog.open){priorFocus=document.activeElement;dialog.showModal();void refresh();tick().then(()=>dialog.querySelector('button')?.focus());}
-  $: if(dialog&&!open&&dialog.open){dialog.close();clearInterval(timer);(priorFocus?.isConnected && priorFocus.getClientRects().length ? priorFocus : document.querySelector('[data-settings-trigger]')?.getClientRects().length ? document.querySelector('[data-settings-trigger]') : document.querySelector('[data-settings-trigger]'))?.focus({preventScroll:true});}
+  $: if(dialog&&!open&&dialog.open){cleanupPreviewOpen=false;dialog.close();clearInterval(timer);(priorFocus?.isConnected && priorFocus.getClientRects().length ? priorFocus : document.querySelector('[data-settings-trigger]')?.getClientRects().length ? document.querySelector('[data-settings-trigger]') : document.querySelector('[data-settings-trigger]'))?.focus({preventScroll:true});}
   $: passageCoverage=stats?.search?.passageCoverage;
   $: monitorPassageIndex(open&&section==='Search'&&connected&&!passageAction&&passageCoverage?.state==='building');
   onDestroy(()=>{clearInterval(timer);monitorPassageIndex(false);});
@@ -106,7 +108,9 @@
       <button class="dw-btn-secondary" disabled={busy||!connected} on:click={checks}>Check saved model setup</button>
       <details class="dw-disclosure"><summary>Runtime and processing details</summary><dl><dt>Bark Python</dt><dd>{settings.transcription.bark.python}</dd><dt>Bark device</dt><dd>{settings.transcription.bark.device}</dd><dt>Whisper Python</dt><dd>{settings.transcription.whisper.python}</dd><dt>Whisper device / compute type</dt><dd>{settings.transcription.whisper.device} / {settings.transcription.whisper.computeType}</dd><dt>Whisper worker</dt><dd>{settings.transcription.worker} · starts when needed</dd><dt>Queue</dt><dd>{settings.transcription.queue.active?'Enabled':'Disabled'} · concurrency {settings.transcription.queue.concurrency}</dd><dt>Preprocessing</dt><dd>{settings.transcription.preprocess?'Automatic · requires ffmpeg':'Unfiltered audio'}</dd><dt>Whisper vocabulary hints</dt><dd>{settings.transcription.promptTerms.join(', ')||'None'}</dd></dl><p>Change these runtime options in the configuration file, then restart. Saved audio can wait in Activity if processing is unavailable.</p></details>
       <button class="dw-btn-secondary" on:click={()=>chooseSection('Data and maintenance')}><AppIcon name="refresh" size={16}/>Retranscribe older recordings…</button>
-    {:else if section==='Cleanup and MayDos'}<p>Cleanup and action extraction send transcript text and tags to the configured model host. Saved transcripts and MayDos remain usable when this optional service is unavailable.</p><dl><dt>Configured host</dt><dd>{settings.cleanup.machine||'Not configured'}</dd><dt>Model</dt><dd>{settings.cleanup.cleanModel||'Not configured'}</dd><dt>MayDo extraction</dt><dd>{settings.cleanup.available?'Available':settings.cleanup.disabledReason}</dd><dt>Cleanup queue</dt><dd>{settings.cleanup.queue.active?'Enabled':'Disabled'}</dd><dt>Required for startup checks</dt><dd>{settings.cleanup.required?'Yes':'No · optional'}</dd><dt>Save model chats</dt><dd>{settings.cleanup.saveChats?'Enabled':'Disabled'}</dd></dl><p>New cleanup extracts possible actions as Suggested. Existing selections and statuses are preserved. Bulk extraction is under Data and maintenance.</p><button class="dw-btn-secondary" disabled={busy||!connected} on:click={checks}>Test configured services</button>
+    {:else if section==='Cleanup and MayDos'}<p>Cleanup and action extraction send transcript text and tags to the configured model host. Saved transcripts and MayDos remain usable when this optional service is unavailable.</p>
+      <button class="dw-btn-secondary dw-with-icon" disabled={busy||!connected} on:click={() => cleanupPreviewOpen = true}><AppIcon name="sparkles" size={16}/>Try on selected recordings…</button>
+      <dl><dt>Configured host</dt><dd>{settings.cleanup.machine||'Not configured'}</dd><dt>Model</dt><dd>{settings.cleanup.cleanModel||'Not configured'}</dd><dt>MayDo extraction</dt><dd>{settings.cleanup.available?'Available':settings.cleanup.disabledReason}</dd><dt>Cleanup queue</dt><dd>{settings.cleanup.queue.active?'Enabled':'Disabled'}</dd><dt>Required for startup checks</dt><dd>{settings.cleanup.required?'Yes':'No · optional'}</dd><dt>Save model chats</dt><dd>{settings.cleanup.saveChats?'Enabled':'Disabled'}</dd></dl><p>New cleanup extracts possible actions as Suggested. Existing selections and statuses are preserved. Bulk extraction is under Data and maintenance.</p><button class="dw-btn-secondary" disabled={busy||!connected} on:click={checks}>Test configured services</button>
     {:else if section==='Search'}
       <h4>Find passages by meaning</h4>
       <p>Build a passage index to find, play or save a moment when you remember the idea in different words. Word search is available during indexing.</p>
@@ -194,6 +198,10 @@
   </section></div>
   {/if}
 </dialog>
+{#if open && cleanupPreviewOpen}
+  <CleanupPreviewDialog {connected} on:close={() => cleanupPreviewOpen = false}
+    on:reviewmaydos={event => { cleanupPreviewOpen = false; open = false; dispatch('reviewmaydos', event.detail); }}/>
+{/if}
 <style>
   dialog{position:fixed;inset:0 0 0 auto;margin:0;width:min(840px,100vw);max-width:100vw;height:100dvh;max-height:100dvh;padding:0;background:var(--dw-surface);color:var(--dw-text);border:0;border-left:1px solid var(--dw-border);overflow:hidden;}
   dialog[open]{display:flex;flex-direction:column;}dialog::backdrop{background:#0009;}

@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { config } from '../config.ts';
-import { openAIApiKey, resolveCleanupTarget, type CleanupTarget } from './ollanetLib.ts';
+import { resolveCleanupTarget, type CleanupTarget } from './ollanetLib.ts';
+import { boundedSignal, requestStructuredChat, StructuredChatError, withAbort } from './ollanetStructuredLib.ts';
 import { ollanetIsConfigured } from './ollanetReadyLib.ts';
 
 export type JournalAnswerModelSource = { id: string; title?: string; day?: string; quote: string };
@@ -62,20 +63,6 @@ export class JournalAnswerModelError extends Error {
 const cancelled = () => new JournalAnswerModelError('cancelled', 'Answer stopped.');
 const invalid = () => new JournalAnswerModelError('invalid_response', 'The model returned an answer without verifiable passage citations.');
 
-function boundedSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
-}
-
-function withAbort<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    task.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
-    if (signal.aborted) onAbort();
-    else signal.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
 export async function resolveJournalAnswerModel(signal?: AbortSignal): Promise<JournalAnswerModel> {
   if (signal?.aborted) throw cancelled();
   if (!ollanetIsConfigured()) {
@@ -134,33 +121,6 @@ function normalizeQuote(text: string): string {
   return text.trim().replace(/\s+/gu, ' ');
 }
 
-async function readReply(response: Response): Promise<unknown> {
-  const reader = response.body?.getReader();
-  if (!reader) throw invalid();
-  const decoder = new TextDecoder();
-  let content = '';
-  let bytes = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > MAX_RESPONSE_BYTES) {
-        await reader.cancel().catch(() => undefined);
-        throw invalid();
-      }
-      content += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  try {
-    return JSON.parse(content + decoder.decode());
-  } catch {
-    throw invalid();
-  }
-}
-
 async function requestAnswer(
   target: CleanupTarget, input: JournalAnswerModelInput, cancellation?: AbortSignal,
 ): Promise<JournalAnswerModelResult> {
@@ -182,59 +142,21 @@ async function requestAnswer(
     })),
   };
   const messages = [{ role: 'system', content: INSTRUCTIONS }, { role: 'user', content: JSON.stringify(payload) }];
-  const usesOpenAI = target.backend === 'openai';
-  const apiKey = usesOpenAI ? openAIApiKey(target.host) : undefined;
-  const endpoint = target.baseUrl + (usesOpenAI ? '/v1/chat/completions' : '/api/chat');
   const signal = boundedSignal(GENERATION_TIMEOUT_MS, cancellation);
-  const send = (structured: boolean) => fetch(endpoint, {
-    method: 'POST',
-    redirect: 'error',
-    signal,
-    headers: { 'Content-Type': 'application/json', ...(apiKey && { Authorization: 'Bearer ' + apiKey }) },
-    body: JSON.stringify({
-      model: target.model,
-      messages,
-      stream: false,
-      ...(usesOpenAI ? {
-        temperature: 0.1,
-        max_tokens: MAX_OUTPUT_TOKENS,
-        ...(structured && { response_format: { type: 'json_schema', json_schema: { name: 'journal_answer', schema: responseFormat } } }),
-      } : {
-        think: false,
-        options: { temperature: 0.1, num_predict: MAX_OUTPUT_TOKENS },
-        format: responseFormat,
-      }),
-    }),
-  });
-
   try {
-    let response = await send(true);
-    if (usesOpenAI && response.status === 400) {
-      // Some compatible runners accept the prompt but reject response_format.
-      await response.body?.cancel();
-      response = await send(false);
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new JournalAnswerModelError('offline', 'The answer model did not accept the request. Check the configured model or try again.');
-    }
-    const reply = await readReply(response) as {
-      error?: unknown;
-      message?: { content?: unknown; tool_calls?: unknown };
-      choices?: Array<{ message?: { content?: unknown; tool_calls?: unknown }; finish_reason?: string }>;
-      done_reason?: string;
-    } | null;
+    const content = await requestStructuredChat(target, {
+      schemaName: 'journal_answer', format: responseFormat, outputTokens: MAX_OUTPUT_TOKENS,
+      responseBytes: MAX_RESPONSE_BYTES, messages: [{ role: 'system', content: INSTRUCTIONS }, { role: 'user', content: JSON.stringify(payload) }],
+    }, signal);
     if (cancellation?.aborted) throw cancelled();
-    const choice = usesOpenAI ? reply?.choices?.[0] : undefined;
-    const message = usesOpenAI ? choice?.message : reply?.message;
-    const toolsRequested = message?.tool_calls != null
-      && (!Array.isArray(message.tool_calls) || message.tool_calls.length > 0);
-    if (reply?.error != null || typeof message?.content !== 'string' || toolsRequested
-      || choice?.finish_reason === 'length' || reply?.done_reason === 'length') throw invalid();
-    return validateJournalAnswer(message.content, sources);
+    return validateJournalAnswer(content, sources);
   } catch (error) {
     if (cancellation?.aborted) throw cancelled();
     if (error instanceof JournalAnswerModelError) throw error;
+    if (error instanceof StructuredChatError) {
+      if (error.code === 'invalid_response') throw invalid();
+      throw new JournalAnswerModelError('offline', 'The answer model did not accept the request. Check the configured model or try again.');
+    }
     throw new JournalAnswerModelError('offline', signal.aborted
       ? 'The answer model took too long. Try again with a narrower question.'
       : 'The configured answer model is unavailable. Try again or check Settings.');

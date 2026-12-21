@@ -12,6 +12,7 @@ import { forgetTranscription, relocateTranscription, emitNotesIndex, readTranscr
 import type { TranscriptionDocument } from '../types/transcription.ts';
 import {getJournalIndex} from './journalIndexLib.ts';
 import { purgeAudioImprovementHistory } from './audioImprovementStorageLib.ts';
+import { purgeCleanupPreviewHistory } from './cleanupPreviewStorageLib.ts';
 
 type BundleFile = { original: string; stored: string; size: number; hash?: string };
 type Manifest = { version: 1; id: string; entryId: string; jsonFile: string; title: string; deletedAt: string; state: 'preparing' | 'trashed' | 'restoring' | 'restored' | 'rolled_back' | 'recovery_needed'; files: BundleFile[]; restoredJsonFile?: string; error?: string };
@@ -215,6 +216,7 @@ export function purgeTrash(id: string, confirmation: unknown) {
   if (saved.manifest.state !== 'trashed') throw new BundleError('Only a fully acknowledged Trash bundle can be permanently deleted. Recovery bundles are kept.');
   saved.manifest.files.forEach(row => { assertEntryWritable(row.original); assertEntryWritable(row.stored); });
   purgeAudioImprovementHistory(saved.manifest.entryId);
+  purgeCleanupPreviewHistory(saved.manifest.entryId, saved.manifest.jsonFile);
   checked(saved.directory); fs.rmSync(saved.directory, { recursive: true }); return { ok: true, id };
 }
 /** Reconcile interrupted receipts only when every retained byte is accounted for. */
