@@ -4,6 +4,8 @@ Reviewed: 2026-11-22. Review complete; all implementation packets below are **No
 
 Purpose: follow the month-count/calendar improvement with a whole-app opportunity pass. This is a review and implementation handoff, not a claim that the recommendations have shipped. It extends [APP_UX_SPEC.md](APP_UX_SPEC.md), preserving its delivered work and outstanding accessibility checks. UX12–UX18 are the status authority for this follow-up; UX15 develops the previously deferred UX09 cross-entry MayDo worklist rather than creating a second implementation of it.
 
+The [local journal product direction](LOCAL_JOURNAL_UX_REVIEW.md) builds on these proposals with passage search, source-linked answers, cleanup comparison, and follow-up recordings. It tracks UX19–UX23 separately.
+
 ## Direction
 
 Keep the library, compact results, and independent reader. The next improvement is to connect the capabilities DW already has: show useful context at the moment of choice, open the exact next step, and preserve the person's place when they return. Add a new surface only when it removes repeated work that the existing surfaces cannot handle well.
