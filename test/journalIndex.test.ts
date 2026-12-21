@@ -22,8 +22,8 @@ test('existing journal indexes migrate MayDo storage without losing entries', ()
     old.rebuildFromRoots([root]);
     old.close();
     const db = new DatabaseSync(dbPath);
-    db.exec('ALTER TABLE notes DROP COLUMN may_dos');
-    db.close();
+    try { db.exec('DROP INDEX IF EXISTS notes_with_maydos; ALTER TABLE notes DROP COLUMN may_dos'); }
+    finally { db.close(); }
     const migrated = new JournalIndex(dbPath);
     try {
       assert.equal(migrated.stats().notes, 1);

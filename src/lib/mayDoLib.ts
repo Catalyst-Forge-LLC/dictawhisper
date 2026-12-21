@@ -32,6 +32,27 @@ export function mayDoSourceText(json: TranscriptionDocument, kind = mayDoSourceK
 }
 const normalized = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
+const TITLE_FILLER = new Set('a an and at for from in of on the to with my our your their some this that it'.split(' '));
+
+/** Keep the same action verb and require substantial overlap beyond it. */
+export function mayDoDuplicateScore(leftTitle: string, leftVerb: string, rightTitle: string, rightVerb: string): number {
+  const left = normalized(leftTitle.slice(0, 300).normalize('NFKC'));
+  const right = normalized(rightTitle.slice(0, 300).normalize('NFKC'));
+  if (!left || !right) return 0;
+  if (left === right) return 100;
+  const leftWords = left.split(' '), rightWords = right.split(' ');
+  const verb = normalized(typeof leftVerb === 'string' && leftVerb ? leftVerb : leftWords[0]);
+  if (!verb || verb !== normalized(typeof rightVerb === 'string' && rightVerb ? rightVerb : rightWords[0])
+    || leftWords[0] !== rightWords[0]) return 0;
+  const numbers = (words: string[]) => words.filter(word => /\p{N}/u.test(word)).sort().join(' ');
+  if (numbers(leftWords) !== numbers(rightWords)) return 0;
+  const terms = (words: string[]) => new Set(words.slice(1).filter(word => !TITLE_FILLER.has(word)));
+  const leftTerms = terms(leftWords), rightTerms = terms(rightWords);
+  const shared = [...leftTerms].filter(word => rightTerms.has(word)).length;
+  const overlap = shared / (leftTerms.size + rightTerms.size - shared || 1);
+  return shared >= 2 && overlap >= 2 / 3 ? Math.round(overlap * 80) : 0;
+}
+
 export function validMayDos(value: unknown): MayDo[] {
   if (!Array.isArray(value)) return [];
   return value.filter((row): row is MayDo => Boolean(row && typeof row.id === 'string' && typeof row.title === 'string' && typeof row.sourceQuote === 'string' && isMayDoStatus(row.status)));

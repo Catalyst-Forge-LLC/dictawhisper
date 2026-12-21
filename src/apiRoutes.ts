@@ -50,6 +50,8 @@ import { createJournalChapterRoutes } from './journalChapterRoutes.ts';
 import { myWordsRoutes } from './myWordsRoutes.ts';
 import { journalRelatedRoutes } from './journalRelatedRoutes.ts';
 import { journalThreadRoutes } from './journalThreadRoutes.ts';
+import { mayDoWorklistRoutes } from './mayDoWorklistRoutes.ts';
+import { mayDoGroupRoutes } from './mayDoGroupRoutes.ts';
 import { FollowUpError, prepareFollowUpUpload, resolveFollowUpTarget } from './lib/followUpLib.ts';
 
 const upload = multer({
@@ -91,6 +93,8 @@ export const apiRoutes = [
   ...myWordsRoutes,
   ...journalRelatedRoutes,
   ...journalThreadRoutes,
+  ...mayDoWorklistRoutes,
+  ...mayDoGroupRoutes,
   ...cleanupPreviewRoutes,
   { path: '/notes/moments', method: 'GET', handler: momentHandler((req) => listMoments(req.query)) },
   { path: '/notes/moments/open', method: 'GET', handler: momentHandler((req) => ({ moment: openMoment(req.query) })) },

@@ -4,12 +4,12 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { getLoadablePath } from 'sqlite-vec';
 import { isSkippedWatchPath } from './fileSettleLib.ts';
-import { mayDoSummary, validMayDos, type MayDoFilter } from './mayDoLib.ts';
+import { mayDoDuplicateScore, mayDoSummary, validMayDos, type MayDoFilter } from './mayDoLib.ts';
 import { dayOf, knownRecordingDay } from './journalQueryLib.ts';
 import type { JournalReviewRange } from '../shared/journalReview.ts';
 import { readableParagraphs } from '../shared/readableParagraphs.ts';
 import type { PassageSource, SearchEvidence } from '../shared/passageReference.ts';
-import type { TranscriptionDocument } from '../types/transcription.ts';
+import type { MayDoStatus, TranscriptionDocument } from '../types/transcription.ts';
 import { audioRevisionFor, MAX_PASSAGE_QUOTE, passageQuoteRange, passagesForSource, referenceForPassage, resolvePassageReference } from './passageEvidenceLib.ts';
 import { validSavedMoments } from '../shared/savedMomentState.ts';
 import { PASSAGE_CHUNK_VERSION, passageSourceFingerprint, semanticChunksFor, type PassageLocator } from './journalPassageLib.ts';
@@ -24,10 +24,19 @@ const PREVIEW_LIMIT = 200;
 const PASSAGE_ELIGIBLE = "n.folder <> 'trash' AND COALESCE(n.audio_error, '') = ''";
 const REVIEW_DATE_SCOPE = `${PASSAGE_ELIGIBLE} AND n.recording_day BETWEEN ? AND ?`;
 const SEMANTIC_CANDIDATES = 500;
+const INDEXED_MAY_DO = `FROM notes n, json_each(n.may_dos) a
+  WHERE n.folder <> 'trash' AND n.may_dos <> '[]'
+    AND (n.entry_id = '' OR NOT EXISTS (SELECT 1 FROM notes dup WHERE dup.entry_id = n.entry_id AND dup.json_file <> n.json_file))
+    AND json_extract(a.value, '$.status') IN ('suggested', 'selected', 'done', 'dismissed')
+    AND length(json_extract(a.value, '$.id')) BETWEEN 1 AND 200`;
 
 export type SearchMode = 'lex' | 'semantic' | 'hybrid';
 export type SearchSort = 'recent' | 'oldest' | 'relevance';
 export type IndexFolder = 'active' | 'unfiled' | 'holding';
+export type MayDoWorkPageOptions = Pick<EntryPageOptions, 'tags' | 'since' | 'until' | 'year' | 'month' | 'limit' | 'cursor' | 'folder'> & {
+  status?: MayDoStatus;
+};
+type IndexedMayDo = { file: string; entryId: string; id: string };
 
 export type CalendarYear = {
   year: string; count: number;
@@ -207,6 +216,8 @@ export class JournalIndex {
     this.db.exec('PRAGMA foreign_keys = ON');
     this.db.enableLoadExtension(true);
     this.db.loadExtension(getLoadablePath());
+    this.db.function('maydo_duplicate_score', { deterministic: true }, (left, verb, title, rightVerb) =>
+      mayDoDuplicateScore(String(left ?? ''), String(verb ?? ''), String(title ?? ''), String(rightVerb ?? '')));
     this.migrate();
   }
 
@@ -263,6 +274,7 @@ export class JournalIndex {
     this.db.exec('CREATE INDEX IF NOT EXISTS notes_entry_id ON notes(entry_id)');
     this.db.exec('CREATE INDEX IF NOT EXISTS notes_starred ON notes(starred)');
     if (!noteCols.includes('may_dos')) this.db.exec("ALTER TABLE notes ADD COLUMN may_dos TEXT NOT NULL DEFAULT '[]'");
+    this.db.exec("CREATE INDEX IF NOT EXISTS notes_with_maydos ON notes(day, json_file) WHERE may_dos <> '[]'");
     if (!noteCols.includes('saved_moments')) this.db.exec("ALTER TABLE notes ADD COLUMN saved_moments TEXT NOT NULL DEFAULT '[]'");
     this.db.exec("CREATE INDEX IF NOT EXISTS notes_with_moments ON notes(entry_id) WHERE saved_moments <> '[]'");
     if (!noteCols.includes('recording_day') || !noteCols.includes('follow_up_source')) this.migrateRecordingContext(noteCols);
@@ -822,6 +834,48 @@ export class JournalIndex {
       SELECT n.entry_id AS entryId, n.display_title AS title, n.basename, n.mtime_ms AS mtime, n.recording_day AS recordingDay
       FROM notes n WHERE n.json_file = ? AND ${PASSAGE_ELIGIBLE}
     `).get(file) as { entryId: string; title: string; basename: string; mtime: number; recordingDay: string | null } | undefined;
+  }
+
+  mayDoWorkEntry(file: string) {
+    return this.db.prepare(`SELECT entry_id AS entryId, mtime_ms AS mtime FROM notes WHERE json_file = ? AND folder <> 'trash'`)
+      .get(file) as { entryId: string; mtime: number } | undefined;
+  }
+
+  mayDoWorkPage(options: MayDoWorkPageOptions) {
+    const limit = Math.min(50, Math.max(1, Math.floor(options.limit || 24)));
+    const range = options.since || options.until ? {} : yearMonthRange(options.year, options.month);
+    const filters = {
+      tags: [...new Set((options.tags || []).map(tag => tag.trim().toLowerCase()).filter(Boolean))].sort(),
+      since: options.since || range.since, until: options.until || range.until, folder: options.folder,
+    };
+    const { extra, params } = this.filterSql(filters);
+    const counts: Record<MayDoStatus, number> = { suggested: 0, selected: 0, done: 0, dismissed: 0 };
+    const countRows = this.db.prepare(`SELECT json_extract(a.value, '$.status') AS status, COUNT(*) AS count
+      ${INDEXED_MAY_DO} ${extra} GROUP BY status`).all(...params) as Array<{ status: MayDoStatus; count: number }>;
+    for (const row of countRows) counts[row.status] = row.count;
+    const status = options.status || (counts.selected ? 'selected' : 'suggested');
+    const key = createHash('sha256').update(JSON.stringify({ kind: 'maydo-worklist', filters, status })).digest('hex');
+    const cursor = options.cursor ? this.decodeCursor(options.cursor) : null;
+    if (cursor && cursor.key !== key) throw new EntryCursorError('invalid_cursor');
+    const revision = this.meta('notes_revision') || '0';
+    if (cursor && cursor.revision !== revision) throw new EntryCursorError('cursor_expired');
+    const offset = cursor?.offset || 0;
+    const rows = this.db.prepare(`SELECT n.json_file AS file, n.entry_id AS entryId, json_extract(a.value, '$.id') AS id
+      ${INDEXED_MAY_DO} ${extra} AND json_extract(a.value, '$.status') = ?
+      ORDER BY n.day DESC, n.json_file, a.key LIMIT ? OFFSET ?`).all(...params, status, limit, offset) as IndexedMayDo[];
+    const total = counts[status];
+    return { rows, status, total, counts,
+      nextCursor: offset + rows.length < total ? this.encodeCursor({ key, revision, offset: offset + rows.length }) : null };
+  }
+
+  possibleMayDoDuplicates(anchor: { file: string; entryId?: string; title: string; verb: string }, limit: number) {
+    return this.db.prepare(`WITH candidate AS MATERIALIZED (
+      SELECT n.json_file AS file, n.entry_id AS entryId, n.day, json_extract(a.value, '$.id') AS id,
+        maydo_duplicate_score(?, ?, json_extract(a.value, '$.title'), json_extract(a.value, '$.verb')) AS score
+      ${INDEXED_MAY_DO} AND n.json_file <> ? AND (n.entry_id = '' OR n.entry_id <> ?)
+    ) SELECT file, entryId, id, score FROM candidate WHERE score > 0
+      ORDER BY score DESC, day DESC, file, id LIMIT ?`)
+      .all(anchor.title, typeof anchor.verb === 'string' ? anchor.verb : '', anchor.file, anchor.entryId || '', limit) as Array<IndexedMayDo & { score: number }>;
   }
 
   followUpFiles(entryId: string, limit: number): string[] {
