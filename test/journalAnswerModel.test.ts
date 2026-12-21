@@ -187,3 +187,31 @@ test('validates each claim against the excerpts supplied to the model', async ()
   rejects(JSON.stringify({ ...answer, status: 'insufficient' }));
   rejects(JSON.stringify(answer) + '\nAdditional uncited answer.');
 });
+
+test('review validates decisions and open questions as separate, cited categories', async () => {
+  const { validateJournalReview, JournalAnswerModelError } = await import('../src/lib/journalAnswerModelLib.ts');
+  const reviewSources = [
+    ...sources,
+    { id: 'c', quote: 'How much will chairs cost? I still need to ask.' },
+  ];
+  const review = {
+    decisions: [answer.claims[1]],
+    openQuestions: [{
+      text: 'What will the chairs cost?',
+      sources: [{ id: 'c', quote: 'How much will chairs cost?' }],
+    }],
+  };
+  assert.deepEqual(validateJournalReview(JSON.stringify(review), reviewSources), {
+    decisions: [{ text: review.decisions[0].text, sourceIds: ['b'] }],
+    openQuestions: [{ text: review.openQuestions[0].text, sourceIds: ['c'] }],
+  });
+  const empty = { decisions: [], openQuestions: [] };
+  assert.deepEqual(validateJournalReview(JSON.stringify(empty), reviewSources), empty);
+
+  const rejects = (value: object) => assert.throws(() => validateJournalReview(JSON.stringify(value), reviewSources),
+    error => error instanceof JournalAnswerModelError && error.code === 'invalid_response');
+  rejects({ ...review, savedMoments: [{ text: 'An invented bookmark' }] });
+  rejects({ ...review, openQuestions: [{ text: 'An uncited question?', sources: [] }] });
+  rejects({ ...review, decisions: [{ ...review.decisions[0], sources: [{ id: 'b', quote: 'Samira chose the hall.' }] }] });
+  rejects({ ...review, openQuestions: [{ ...review.openQuestions[0], sources: [{ id: 'a', quote: 'How much will chairs cost?' }] }] });
+});

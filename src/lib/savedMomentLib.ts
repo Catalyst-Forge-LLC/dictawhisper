@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import z from 'zod';
 import type { PassageReference } from '../shared/passageReference.ts';
+import type { JournalReviewMoment, JournalReviewRange } from '../shared/journalReview.ts';
 import {
   savedMomentIdPattern, savedMomentDatePattern, validSavedMoments, type SavedMoment,
 } from '../shared/savedMomentState.ts';
@@ -11,6 +12,7 @@ import { writeEntryJson } from './entryBundleLib.ts';
 import { ensureEntryId } from './entryIdentityLib.ts';
 import { assertEntryWritable } from './entryOperationLib.ts';
 import { isSkippedWatchPath } from './fileSettleLib.ts';
+import { knownRecordingDay } from './journalQueryLib.ts';
 import { getJournalIndex, indexSidecar } from './journalService.ts';
 import { passageRevisionsFor, passagesForSource, referenceForPassage, resolvePassageReference } from './passageEvidenceLib.ts';
 import { resolveAllowedPath } from './pathAllowLib.ts';
@@ -212,25 +214,29 @@ function decodeCursor(cursor: unknown): MomentKey | undefined {
   throw new SavedMomentError(400, 'Refresh saved moments before loading the next page.');
 }
 
-export function listMoments(options: { cursor?: unknown; limit?: unknown } = {}) {
-  const after = decodeCursor(options.cursor);
-  const requested = typeof options.limit === 'string' && /^\d{1,3}$/.test(options.limit) ? Number(options.limit) : DEFAULT_PAGE_SIZE;
-  const limit = Math.min(Math.max(1, requested), MAX_PAGE_SIZE);
-  const rows = journal().savedMomentRows(limit + 1, after);
-  const page = rows.slice(0, limit);
+function readIndexedMoments(rows: { file: string; entryId: string; id: string }[]) {
   const entries = new Map<string, Entry>();
-  const items = page.flatMap((row) => {
+  return rows.flatMap((row) => {
     try {
       const entry = entries.get(row.file) ?? readEntry(row.file);
       if (entry.json.entryId !== row.entryId) return [];
       entries.set(row.file, entry);
-      return [materialize(entry, getMoment(entry, row.id))];
+      return [{ entry, moment: getMoment(entry, row.id) }];
     } catch (error) {
       // A recording can disappear or move before a watcher refreshes the index.
       if (error instanceof SavedMomentError) return [];
       throw error;
     }
   });
+}
+
+export function listMoments(options: { cursor?: unknown; limit?: unknown } = {}) {
+  const after = decodeCursor(options.cursor);
+  const requested = typeof options.limit === 'string' && /^\d{1,3}$/.test(options.limit) ? Number(options.limit) : DEFAULT_PAGE_SIZE;
+  const limit = Math.min(Math.max(1, requested), MAX_PAGE_SIZE);
+  const rows = journal().savedMomentRows(limit + 1, after);
+  const page = rows.slice(0, limit);
+  const items = readIndexedMoments(page).map(({ entry, moment }) => materialize(entry, moment));
   const last = page.at(-1);
   const hasMore = rows.length > limit;
   return {
@@ -239,4 +245,15 @@ export function listMoments(options: { cursor?: unknown; limit?: unknown } = {})
       ? Buffer.from(JSON.stringify({ createdAt: last.createdAt, id: last.id, entryId: last.entryId })).toString('base64url')
       : null,
   };
+}
+
+export function listReviewMoments(range: JournalReviewRange) {
+  const rows = journal().savedMomentRows(DEFAULT_PAGE_SIZE + 1, undefined, range);
+  const savedMoments: JournalReviewMoment[] = readIndexedMoments(rows.slice(0, DEFAULT_PAGE_SIZE)).flatMap(({ entry, moment }) => {
+    const day = knownRecordingDay(path.basename(entry.file), entry.json);
+    if (!day || day < range.since || day > range.until || entry.json.audioError) return [];
+    const { id, entryId, file, title, label, quote, start, end, timing, audioRevision, stale } = materialize(entry, moment);
+    return [{ id, entryId, file, title, label, quote, start, end, timing, audioRevision, stale, day }];
+  });
+  return { savedMoments, hasMoreMoments: rows.length > DEFAULT_PAGE_SIZE };
 }

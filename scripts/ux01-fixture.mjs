@@ -23,14 +23,16 @@ import { MayDoJobStore } from '../src/lib/mayDoJobLib.ts';
 import { extractMayDos } from '../src/lib/mayDoService.ts';
 import { mayDoSourceHash, mayDoExtractionState } from '../src/lib/mayDoLib.ts';
 import { parseMayDoFilter, parseMayDoStatusSet } from '../src/lib/mayDoLib.ts';
-import { passageRevisionsFor } from '../src/lib/passageEvidenceLib.ts';
+import { passageRevisionsFor, referenceForPassage } from '../src/lib/passageEvidenceLib.ts';
+import { saveMoment } from '../src/lib/savedMomentLib.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dictawhisper-ux01-'));
 const answerFixture = process.env.DICTA_FIXTURE_ASK === '1';
 const cleanupPreviewFixture = process.env.DICTA_FIXTURE_CLEANUP_PREVIEW === '1';
 const continuityFixture = process.env.DICTA_FIXTURE_CONTINUITY === '1';
 const personalFixture = process.env.DICTA_FIXTURE_PERSONAL === '1';
-const meaningFixture = answerFixture || cleanupPreviewFixture || continuityFixture || process.env.DICTA_FIXTURE_MEANING === '1';
+const reviewFixture = process.env.DICTA_FIXTURE_REVIEW === '1';
+const meaningFixture = answerFixture || cleanupPreviewFixture || continuityFixture || reviewFixture || process.env.DICTA_FIXTURE_MEANING === '1';
 const smallFixture = meaningFixture || personalFixture;
 const momentFixture = meaningFixture || process.env.DICTA_FIXTURE_MOMENTS === '1';
 config.watch.roots=[root]; config.watch.browserDropFolder=path.join(root,'captures');
@@ -48,6 +50,7 @@ if (meaningFixture) {
       ...(answerFixture ? [{ name: 'fixture-answer' }] : []),
       ...(cleanupPreviewFixture ? [{ name: 'fixture-current' }, { name: 'qwen4' }] : []),
       ...(continuityFixture ? [{ name: 'fixture-chapters' }] : []),
+      ...(reviewFixture ? [{ name: 'fixture-review' }] : []),
     ],
   }));
   const vector = input => /prevent flooding|gravel trench/i.test(String(input)) ? [1, 0, 0] : [0, 1, 0];
@@ -56,9 +59,20 @@ if (meaningFixture) {
     res.json({ embeddings: inputs.map(vector) });
   });
   embedApp.post('/api/embeddings', (req, res) => res.json({ embedding: vector(req.body.prompt) }));
-  if (answerFixture || cleanupPreviewFixture || continuityFixture) {
+  if (answerFixture || cleanupPreviewFixture || continuityFixture || reviewFixture) {
     embedApp.post('/api/chat', (req, res) => {
       const { original, question, sources, groups } = JSON.parse(req.body.messages.find(message => message.role === 'user').content);
+      if (reviewFixture && Array.isArray(sources) && !question) {
+        const claim = (text, phrase) => sources.flatMap(source => source.quote.includes(phrase)
+          ? [{ text, sources: [{ id: source.id, quote: phrase }] }] : []).slice(0, 1);
+        const content = {
+          decisions: claim('Keep the blue rain diverter and replace its bracket.', 'We decided to keep the blue rain diverter and replace its bracket.'),
+          openQuestions: claim('Who can verify the drain slope?', 'Who can verify the drain slope?'),
+        };
+        const timer = setTimeout(() => res.json({ message: { content: JSON.stringify(content) }, done: true }), 440);
+        res.once('close', () => clearTimeout(timer));
+        return;
+      }
       if (Array.isArray(groups)) {
         const samples = groups.flat();
         const first = samples[0];
@@ -95,9 +109,9 @@ if (meaningFixture) {
   config.journal.search = 'hybrid';
   config.journal.embedHost = `127.0.0.1:${port}`;
   config.journal.embedModel = 'fixture-embed';
-  if (answerFixture || cleanupPreviewFixture || continuityFixture) {
+  if (answerFixture || cleanupPreviewFixture || continuityFixture || reviewFixture) {
     config.ollanet.machine = `127.0.0.1:${port}`;
-    config.ollanet.cleanModel = continuityFixture ? 'fixture-chapters' : cleanupPreviewFixture ? 'fixture-current' : 'fixture-answer';
+    config.ollanet.cleanModel = reviewFixture ? 'fixture-review' : continuityFixture ? 'fixture-chapters' : cleanupPreviewFixture ? 'fixture-current' : 'fixture-answer';
   }
 }
 const activity = new ActivityStore(path.join(root,'.dictawhisper','activity.json')); setActivityStore(activity);
@@ -173,6 +187,13 @@ for (const i of smallFixture ? [191, 194, 197] : Array.from({ length: 200 }, (_,
       delete json.cleanedTranscription;
       delete json.playbackCues;
     }
+  }
+  if (reviewFixture && (i === 191 || i === 194)) {
+    if (i === 191) json.segments[1].text = 'We decided to keep the blue rain diverter and replace its bracket.';
+    else json.segments.at(-1).text = 'We decided to install a gravel trench. Who can verify the drain slope?';
+    json.text = json.segments.map(segment => segment.text).join('\n\n');
+    delete json.cleanedTranscription;
+    delete json.playbackCues;
   }
   if (i === 193 && process.env.DICTA_FIXTURE_PARAGRAPHS === '1') {
     const sentences = Array.from({length:26}, (_,n) => `Planning step ${n+1} is to review the kitchen measurements before ordering materials.`);
@@ -300,7 +321,8 @@ app.get('/notes/tags', (_req, res) => res.json({ tags: index.tags({ includeSingl
 if (smallFixture) {
   for (const route of apiRoutes.filter(route => ['/notes/stats', '/notes/search', '/tools/index/passages'].includes(route.path)
     || (personalFixture && route.path === '/settings/my-words')
-    || (answerFixture && route.path === '/notes/ask')
+    || ((answerFixture || reviewFixture) && route.path === '/notes/ask')
+    || (reviewFixture && route.path === '/notes/review')
     || (continuityFixture && ['/notes/chapters', '/notes/follow-up'].includes(route.path))
     || (cleanupPreviewFixture && route.path.startsWith('/notes/cleanup-preview')))) {
     app[route.method.toLowerCase()](route.path, route.handler);
@@ -352,6 +374,16 @@ const fixtureAudio=path.join(root,'fixture-audio.wav');fs.writeFileSync(fixtureA
 if (momentFixture) {
   for (const playable of [...notes.keys()].filter(file => file.endsWith('Fixture 191.json') || (meaningFixture && file.endsWith('Fixture 194.json')))) {
     fs.copyFileSync(fixtureAudio, playable.slice(0, -5) + '.wav');
+  }
+  if (reviewFixture) {
+    const [file, note] = [...notes].find(([file]) => file.endsWith('Fixture 191.json'));
+    const reference = referenceForPassage(file, note.transcriptionJson, 'original', 1);
+    saveMoment({ file, passage: reference, label: 'Diverter decision' });
+    note.transcriptionJson = JSON.parse(fs.readFileSync(file, 'utf8'));
+    app.post('/__fixture/review-offline', (_req, res) => {
+      config.ollanet.cleanModel = '';
+      res.json({ ok: true });
+    });
   }
   const productionAudio = apiRoutes.find(route => route.path === '/audio' && route.method === 'GET');
   app.get('/audio', (req, res, next) => {

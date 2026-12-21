@@ -30,7 +30,7 @@ export class JournalAnswerEvidenceError extends Error {
   }
 }
 
-function readEntry(file: string): Entry | null {
+export function readEvidenceEntry(file: string): Entry | null {
   if (!path.isAbsolute(file) || !/\.json$/i.test(file) || isSkippedWatchPath(file)) return null;
   const index = getJournalIndex();
   const indexedFile = path.resolve(file);
@@ -185,7 +185,7 @@ export async function selectAnswerEvidence(
   let narrowed = false;
   const resultHits = new Map<string, IndexSearchHit>();
   if (scope.kind === 'recording') {
-    const entry = readEntry(scope.file);
+    const entry = readEvidenceEntry(scope.file);
     if (!entry) throw new JournalAnswerEvidenceError('recording_unavailable', 'This recording is unavailable. Reopen it after the library updates.');
     if (scope.passages) return selectedEvidence(entry, scope.passages, question);
     entries = [entry];
@@ -193,7 +193,7 @@ export async function selectAnswerEvidence(
   } else {
     const result = await searchJournalPage({ ...scope.search, cursor: undefined, limit: MAX_RESULT_RECORDINGS }, signal);
     entries = result.items.flatMap(hit => {
-      const entry = readEntry(hit.jsonFile);
+      const entry = readEvidenceEntry(hit.jsonFile);
       if (!entry || (hit.entryId || '') !== (entry.json.entryId || '')) return [];
       resultHits.set(entry.file, hit);
       return [entry];
@@ -237,15 +237,15 @@ export async function selectAnswerEvidence(
 }
 
 /** Re-read the cited excerpts and their audio revisions after model generation. */
-export function revalidateAnswerSources(sources: JournalAnswerSource[]): JournalAnswerSource[] {
+export function revalidateAnswerSources(sources: JournalAnswerSource[], recordingDay = (entry: Entry): string | null => entry.day): JournalAnswerSource[] {
   const entries = new Map<string, Entry | null>();
   return sources.flatMap(source => {
-    if (!entries.has(source.file)) entries.set(source.file, readEntry(source.file));
+    if (!entries.has(source.file)) entries.set(source.file, readEvidenceEntry(source.file));
     const entry = entries.get(source.file);
-    if (!entry || entry.day !== source.day) return [];
+    if (!entry || recordingDay(entry) !== source.day) return [];
     const reference = resolvePassageReference(entry.file, entry.json, source.reference);
     return reference && reference.audioRevision === source.reference.audioRevision
-      ? [makeSource(entry, reference, source.id)]
+      ? [{ ...makeSource(entry, reference, source.id), day: source.day }]
       : [];
   });
 }

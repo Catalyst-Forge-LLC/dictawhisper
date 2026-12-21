@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import Fuse from 'fuse.js';
+import { isJournalReviewDay } from '../shared/journalReview.ts';
 import { isSkippedWatchPath } from './fileSettleLib.ts';
 
 const PREVIEW_LIMIT = 200;
@@ -58,6 +59,13 @@ export function dayOf(jsonFile: string, basename: string, mtimeMs: number): stri
   const folded = jsonFile.replace(/\\/g, '/').match(/\/(\d{4})\/(\d{2})(?:\/|$)/);
   if (folded) return `${folded[1]}-${folded[2]}-01`;
   return new Date(mtimeMs).toISOString().slice(0, 10);
+}
+
+/** A recording day, excluding browse-only dates inferred from a folder or file mtime. */
+export function knownRecordingDay(basename: string, metadata: { recordedDate?: unknown; recordedAtSource?: unknown }): string | null {
+  if (metadata.recordedAtSource === 'user' && isJournalReviewDay(metadata.recordedDate)) return metadata.recordedDate;
+  const named = /^(\d{4}-\d{2}-\d{2})(?!\d|-\d)/.exec(basename)?.[1];
+  return isJournalReviewDay(named) ? named : null;
 }
 
 function isSidecarName(name: string): boolean {

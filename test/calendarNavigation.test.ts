@@ -4,9 +4,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { JournalIndex } from '../src/lib/journalIndexLib.ts';
-import { calendarWeeks, calendarDayLabel, selectedCalendarDay } from '../client/src/lib/calendar.js';
+import { calendarWeeks, calendarDayLabel, initialReviewRange, selectedCalendarDay } from '../client/src/lib/calendar.js';
 import { chooseCustomDate, scopeOf } from '../client/src/lib/workspaceState.js';
 import { buildInboxSearch, emptyInboxUrl, parseInboxUrl } from '../client/src/lib/inboxUrl.js';
+
+test('weekly review defaults to seven local dates and inherits complete calendar scopes', () => {
+  const today = new Date(2026, 0, 3, 23, 55);
+  assert.deepEqual(initialReviewRange({}, today), { since: '2025-12-28', until: '2026-01-03' });
+  assert.deepEqual(initialReviewRange({ year: '2024', month: '02' }, today), { since: '2024-02-01', until: '2024-02-29' });
+  assert.deepEqual(initialReviewRange({ year: '2025' }, today), { since: '2025-01-01', until: '2025-12-31' });
+  const custom = { since: '2026-01-11', until: '2026-01-15' };
+  assert.deepEqual(initialReviewRange(custom, today), custom);
+});
 
 test('calendar totals cover the full index and track additions/removals using indexed dates', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dw-calendar-'));

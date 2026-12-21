@@ -5,11 +5,13 @@ import {
   JournalAnswerEvidenceError, revalidateAnswerSources, selectAnswerEvidence,
   type AnswerEvidenceScope,
 } from './lib/journalAnswerEvidenceLib.ts';
-import { JournalAnswerModelError, resolveJournalAnswerModel } from './lib/journalAnswerModelLib.ts';
+import { JournalAnswerModelError, resolveJournalAnswerModel, type JournalAnswerModel } from './lib/journalAnswerModelLib.ts';
+import { journalReviewOverview, revalidateReviewSources, selectReviewEvidence } from './lib/journalReviewEvidenceLib.ts';
 import { noteSearchOptions } from './lib/noteSearchParams.ts';
 import { MAX_PASSAGE_QUOTE } from './lib/passageEvidenceLib.ts';
 import { beginInteractiveModelWork, q } from './lib/queueLib.ts';
-import type { JournalAnswer } from './shared/journalAnswer.ts';
+import type { JournalAnswer, JournalAnswerDestination, JournalAnswerSource } from './shared/journalAnswer.ts';
+import { isJournalReviewRange, type JournalReviewResult } from './shared/journalReview.ts';
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const cueSchema = z.object({
@@ -27,6 +29,7 @@ const passageSchema = z.union([
     audioRevision: hash.nullable(),
   }).strict().refine(value => value.to > value.from && value.to - value.from <= MAX_PASSAGE_QUOTE),
 ]);
+const destinationSchema = z.object({ model: z.string().min(1).max(256), host: z.string().min(1).max(1024) }).strict();
 const answerRequest = z.object({
   question: z.string().trim().min(1).max(500),
   scope: z.discriminatedUnion('kind', [
@@ -37,8 +40,11 @@ const answerRequest = z.object({
     }).strict(),
     z.object({ kind: z.literal('results'), search: z.string().min(1).max(8192) }).strict(),
   ]),
-  destination: z.object({ model: z.string().min(1).max(256), host: z.string().min(1).max(1024) }).strict(),
+  destination: destinationSchema,
 }).strict();
+const rangeSchema = z.object({ since: z.string().length(10), until: z.string().length(10) }).strict().refine(isJournalReviewRange);
+const reviewRequest = z.object({ range: rangeSchema, destination: destinationSchema }).strict();
+const invalidRange = 'Choose a valid start and end date. The start must come before or match the end.';
 
 const searchFields = new Set([
   'page', 'limit', 'q', 'mode', 'sort', 'folder', 'year', 'month', 'since', 'until',
@@ -90,24 +96,74 @@ async function waitForProcessing(signal: AbortSignal) {
   return !processingActive();
 }
 
-function sendAnswerError(res: Response, error: unknown) {
+function sendAnswerError(res: Response, error: unknown, review = false) {
   if (error instanceof JournalAnswerModelError) {
     if (error.code === 'invalid_response') {
-      sendError(res, 502, error.code, 'The model returned an answer without verifiable citations. Try asking again or narrow the question.');
+      sendError(res, 502, error.code, review
+        ? 'The model returned a recap without verifiable citations. Try again or shorten the date range.'
+        : 'The model returned an answer without verifiable citations. Try asking again or narrow the question.');
     } else {
       sendError(res, 503, error.code, error.message);
     }
     return;
   }
   if (error instanceof JournalAnswerEvidenceError) {
-    sendError(res, error.code === 'stale_sources' ? 409 : 400, error.code, error.message);
+    const status = error.code === 'stale_sources' ? 409 : review && error.code === 'index_unavailable' ? 503 : 400;
+    sendError(res, status, error.code, error.message);
     return;
   }
-  sendError(res, 500, 'unexpected_error', 'DictaWhisper could not finish the answer. Try again.');
+  sendError(res, 500, 'unexpected_error', review
+    ? 'DictaWhisper could not finish the review. Try again.'
+    : 'DictaWhisper could not finish the answer. Try again.');
+}
+
+function modelSources(sources: JournalAnswerSource[]) {
+  return sources.map(({ id, title, day, reference }) => ({ id, title, day, quote: reference.quote }));
+}
+
+function processingMessage(review: boolean) {
+  return review ? 'DictaWhisper is processing audio. Try the review again after it finishes.'
+    : 'DictaWhisper is processing audio. Ask again after the current work finishes.';
 }
 
 export function createJournalAnswerRoutes() {
-  let answerInProgress = false;
+  let generationInProgress = false;
+  async function runGeneration(
+    res: Response,
+    destination: JournalAnswerDestination,
+    review: boolean,
+    generate: (runner: JournalAnswerModel, signal: AbortSignal) => Promise<void>,
+  ) {
+    if (generationInProgress) {
+      sendError(res, 409, 'busy', 'An answer or review is already running. Try again when it finishes.');
+      return;
+    }
+    generationInProgress = true;
+    const releasePriority = beginInteractiveModelWork();
+    const { signal, release } = disconnectSignal(res);
+    try {
+      const runner = await resolveJournalAnswerModel(signal);
+      signal.throwIfAborted();
+      if (runner.model !== destination.model || runner.host !== destination.host) {
+        sendError(res, 409, 'destination_changed', review
+          ? 'The model or host changed. Review the new destination and try again.'
+          : 'The answer model or host changed. Review the new destination and ask again.');
+        return;
+      }
+      if (!await waitForProcessing(signal)) {
+        sendError(res, 409, 'busy', processingMessage(review));
+        return;
+      }
+      await generate(runner, signal);
+    } catch (error) {
+      if (!signal.aborted) sendAnswerError(res, error, review);
+    } finally {
+      release();
+      releasePriority();
+      generationInProgress = false;
+    }
+  }
+
   return [
     {
       path: '/notes/ask',
@@ -143,24 +199,7 @@ export function createJournalAnswerRoutes() {
           sendError(res, 400, 'invalid_request', error instanceof Error ? error.message : 'Choose a valid search.');
           return;
         }
-        if (answerInProgress) {
-          sendError(res, 409, 'busy', 'DictaWhisper is answering another question. Try again when it finishes.');
-          return;
-        }
-        answerInProgress = true;
-        const releasePriority = beginInteractiveModelWork();
-        const { signal, release } = disconnectSignal(res);
-        try {
-          const { model, host, generate } = await resolveJournalAnswerModel(signal);
-          signal.throwIfAborted();
-          if (model !== destination.model || host !== destination.host) {
-            sendError(res, 409, 'destination_changed', 'The answer model or host changed. Review the new destination and ask again.');
-            return;
-          }
-          if (!await waitForProcessing(signal)) {
-            sendError(res, 409, 'busy', 'DictaWhisper is processing audio. Ask again after the current work finishes.');
-            return;
-          }
+        await runGeneration(res, destination, false, async ({ model, host, generate }, signal) => {
           const evidence = await selectAnswerEvidence(scope, question, signal);
           signal.throwIfAborted();
           const base = {
@@ -173,7 +212,7 @@ export function createJournalAnswerRoutes() {
             return;
           }
           if (!await waitForProcessing(signal)) {
-            sendError(res, 409, 'busy', 'DictaWhisper is processing audio. Ask again after the current work finishes.');
+            sendError(res, 409, 'busy', processingMessage(false));
             return;
           }
           const valid = () => revalidateAnswerSources(evidence.sources).length === evidence.sources.length;
@@ -181,9 +220,7 @@ export function createJournalAnswerRoutes() {
             sendError(res, 409, 'stale_sources', 'A source passage changed. Ask again to use the current transcript.');
             return;
           }
-          const answer = await generate({ question, sources: evidence.sources.map(({ id, title, day, reference }) => (
-            { id, title, day, quote: reference.quote }
-          )) }, signal);
+          const answer = await generate({ question, sources: modelSources(evidence.sources) }, signal);
           signal.throwIfAborted();
           if (!valid()) {
             sendError(res, 409, 'stale_sources', 'A source passage changed while answering. Ask again to use the current transcript.');
@@ -193,13 +230,68 @@ export function createJournalAnswerRoutes() {
           const cited = new Set(claims.flatMap(claim => claim.sourceIds));
           const sources = answer.status === 'answered' ? evidence.sources.filter(source => cited.has(source.id)) : evidence.sources;
           res.json({ ...base, status: answer.status, claims, sources } satisfies JournalAnswer);
-        } catch (error) {
-          if (!signal.aborted) sendAnswerError(res, error);
-        } finally {
-          release();
-          releasePriority();
-          answerInProgress = false;
+        });
+      },
+    },
+    {
+      path: '/notes/review',
+      method: 'GET',
+      handler: (req: Request, res: Response) => {
+        res.set('Cache-Control', 'no-store');
+        const range = rangeSchema.safeParse(req.query);
+        if (!range.success) {
+          sendError(res, 400, 'invalid_request', invalidRange);
+          return;
         }
+        try {
+          res.json(journalReviewOverview(range.data));
+        } catch (error) {
+          sendAnswerError(res, error, true);
+        }
+      },
+    },
+    {
+      path: '/notes/review',
+      method: 'POST',
+      handler: async (req: Request, res: Response) => {
+        res.set('Cache-Control', 'no-store');
+        const parsed = reviewRequest.safeParse(req.body);
+        if (!parsed.success) {
+          const destinationInvalid = parsed.error.issues.some(issue => issue.path[0] === 'destination');
+          sendError(res, 400, 'invalid_request', destinationInvalid ? 'Check the model destination before generating a recap.' : invalidRange);
+          return;
+        }
+        const { range, destination } = parsed.data;
+        await runGeneration(res, destination, true, async ({ model, host, review }, signal) => {
+          const evidence = await selectReviewEvidence(range, signal);
+          signal.throwIfAborted();
+          const base = {
+            range, model, host, passageCount: evidence.sources.length, recordingCount: evidence.recordingCount,
+            reviewedRecordingCount: new Set(evidence.sources.map(source => source.file)).size, narrowed: evidence.narrowed,
+          };
+          if (!evidence.sources.length) {
+            res.json({ ...base, decisions: [], openQuestions: [], sources: [] } satisfies JournalReviewResult);
+            return;
+          }
+          if (!await waitForProcessing(signal)) {
+            sendError(res, 409, 'busy', processingMessage(true));
+            return;
+          }
+          const valid = () => revalidateReviewSources(evidence.sources).length === evidence.sources.length;
+          if (!valid()) {
+            sendError(res, 409, 'stale_sources', 'A source passage changed. Generate the review again to use the current transcript.');
+            return;
+          }
+          const result = await review(modelSources(evidence.sources), signal);
+          signal.throwIfAborted();
+          if (!valid()) {
+            sendError(res, 409, 'stale_sources', 'A source passage changed during the review. Generate it again to use the current transcript.');
+            return;
+          }
+          const cited = new Set([...result.decisions, ...result.openQuestions].flatMap(claim => claim.sourceIds));
+          const sources = evidence.sources.filter(source => cited.has(source.id));
+          res.json({ ...base, ...result, sources } satisfies JournalReviewResult);
+        });
       },
     },
   ];

@@ -13,11 +13,12 @@
   import NoteCard from './NoteCard.svelte';
   import LibraryRail from './LibraryRail.svelte';
   import DateNavigation from './DateNavigation.svelte';
-  import { MONTHS, calendarDayLabel, selectedCalendarDay } from '../calendar.js';
+  import { MONTHS, calendarDayLabel, initialReviewRange, selectedCalendarDay } from '../calendar.js';
   import EntryListPane from './EntryListPane.svelte';
   import PendingEntry from './PendingEntry.svelte';
   import EntryReader from './EntryReader.svelte';
   import JournalAsk from './JournalAsk.svelte';
+  import JournalReview from './JournalReview.svelte';
   import SavedMoments from './SavedMoments.svelte';
   import FollowUpSource from './FollowUpSource.svelte';
   import { entryPresentation } from '../entryPresentation.js';
@@ -106,6 +107,11 @@
   let askPanel;
   let askVisible = false;
   let askSequence = 0;
+  let reviewSession = null;
+  let reviewPanel;
+  let reviewVisible = false;
+  let reviewSourceFile = '';
+  let reviewShortcut;
   let savedMoments;
   let momentsOpen = false;
   let moments = [];
@@ -291,8 +297,8 @@
     return data.moment;
   }
 
-  async function openSavedMoment({ moment, play }) {
-    const navigation = navigationRequest;
+  async function openSavedMoment({ moment, play }, fromReview = false) {
+    const navigation = ++navigationRequest;
     const key = momentKey(moment);
     momentBusy = key;
     momentsError = '';
@@ -307,10 +313,13 @@
       const audioOnly = !current.reference && !current.audioStale && Number.isFinite(current.start)
         ? { start: current.start, end: current.end, timing: current.timing, audioRevision: current.audioRevision }
         : null;
+      if (fromReview) reviewSourceFile = current.file;
       await openEntry({ file: current.file, reference: current.reference, audioOnly,
-        play, moment: current, momentOrigin: { key, play } }, { focus: true });
+        play, moment: current, momentOrigin: fromReview ? null : { key, play } }, { focus: true });
     } catch (error) {
-      if (navigation === navigationRequest) momentsError = error.message;
+      if (navigation !== navigationRequest) return;
+      if (fromReview) reviewPanel?.showMomentError(error.message);
+      else momentsError = error.message;
     } finally {
       if (momentBusy === key) momentBusy = '';
     }
@@ -399,7 +408,7 @@
   }
 
   function saveReader(pause = false) {
-    if (!selectedFile || restoringReader || askVisible) return;
+    if (!selectedFile || restoringReader || askVisible || reviewVisible) return;
     const mountedFile = detailScroll?.querySelector('[data-entry-key]')?.dataset.entryKey;
     const audio = mountedFile === selectedFile ? detailScroll?.querySelector('audio') : null;
     const current = { ...readerState, scroll: mountedFile === selectedFile ? detailScroll.scrollTop : readerState.scroll,
@@ -661,6 +670,7 @@
     saveReader(true);
     saveListAnchor();
     detailScroll?.querySelector('audio')?.pause();
+    reviewVisible = false;
     askVisible = true;
     await tick();
     askPanel?.focusPanel();
@@ -735,6 +745,45 @@
     await openEntry({ file: source.file, reference: source.reference, play }, { focus: true });
   }
 
+  async function showReview() {
+    saveReader(true);
+    saveListAnchor();
+    detailScroll?.querySelector('audio')?.pause();
+    if (window.innerWidth < 1200) navigationOpen = false;
+    askVisible = false;
+    reviewVisible = true;
+    await tick();
+    reviewPanel?.focusPanel();
+  }
+
+  function openReview(event) {
+    if (!reviewSession) reviewSession = {
+      range: initialReviewRange(filterState), trigger: event.currentTarget, originFile: selectedFile,
+    };
+    void showReview();
+  }
+
+  async function closeReview() {
+    const closed = reviewSession;
+    if (!closed) return;
+    navigationRequest += 1;
+    reviewSession = null;
+    reviewVisible = false;
+    reviewSourceFile = '';
+    if (selectedFile !== closed.originFile) {
+      if (closed.originFile) await openEntry({ file: closed.originFile, tab: session.reader(closed.originFile).tab }, { focus: true });
+      else if (selectedFile) await closeDetail();
+    }
+    await tick();
+    const trigger = closed.trigger?.getClientRects().length ? closed.trigger : null;
+    (trigger || (selectedFile && compactMedia?.matches ? detailHeading : reviewShortcut || searchInput))?.focus({ preventScroll: true });
+  }
+
+  function openReviewSource({ detail: { source, play } }) {
+    reviewSourceFile = source.file;
+    void openEntry({ file: source.file, reference: source.reference, play }, { focus: true });
+  }
+
   async function reviewAskTranscript() {
     const file = askSession?.scope.file;
     await closeAsk();
@@ -804,8 +853,9 @@
     focus = !keepFocus && (focus || Boolean(intent.keyboard) || Boolean(compactMedia?.matches));
     if (!jsonFile) return;
     if (selectedFile === jsonFile && !detailError && !jump && !intent.moment) {
-      if (askVisible) {
+      if (askVisible || reviewVisible) {
         askVisible = false;
+        reviewVisible = false;
         await tick();
         detailHeading?.focus({ preventScroll: true });
       }
@@ -816,6 +866,7 @@
     const anchor = saveListAnchor(jsonFile);
     saveReader(true);
     askVisible = false;
+    reviewVisible = false;
     if (kind !== 'none') writeInboxUrl();
     const request = ++detailRequest;
     selectedFile = jsonFile;
@@ -1108,6 +1159,7 @@
     const navigation = ++navigationRequest;
     saveListAnchor(); saveReader(true);
     askVisible = false;
+    reviewVisible = false;
     clearTimeout(searchTimer);
     historyReplay = true;
     const previousFile = selectedFile;
@@ -1133,7 +1185,9 @@
     historyReplay = false;
     await runRemoteFilter();
     if (navigation !== navigationRequest) return;
-    if (!parsed.file) await restoreCardFocus(returnFocusFile, previousPlay, previousMoment);
+    if (reviewSession && previousFile === reviewSourceFile && (parsed.file || '') === reviewSession.originFile) {
+      await showReview();
+    } else if (!parsed.file) await restoreCardFocus(returnFocusFile, previousPlay, previousMoment);
   }
 
   function saveWorkspace() { saveListAnchor(); saveReader(); saveSession(); }
@@ -1246,14 +1300,15 @@
     </details>
   {/if}
       <p class="dw-eyebrow date-heading">Dates</p>
+      <button type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon review-date-action" aria-expanded={reviewVisible} on:click={openReview}><AppIcon name="date" size={16}/>Review this week</button>
       <DateNavigation years={yearCounts} year={filterYear} month={filterMonth} {since} {until} on:select={event => jumpDate(event.detail)} />
 
 
 
     </div>
   </LibraryRail>
-  <div class="entry-workspace" class:with-detail={selectedFile || askVisible}>
-    <EntryListPane loading={requestBusy || moreBusy} hiddenOnMobile={Boolean(selectedFile || askVisible)} bind:scrollElement={entryScroll} on:scroll={() => saveListAnchor()}>
+  <div class="entry-workspace" class:with-detail={selectedFile || askVisible || reviewVisible}>
+    <EntryListPane loading={requestBusy || moreBusy} hiddenOnMobile={Boolean(selectedFile || askVisible || reviewVisible)} bind:scrollElement={entryScroll} on:scroll={() => saveListAnchor()}>
     <div slot="search" class="dw-card search-card">
       <div class="search">
         <span class="search-symbol"><AppIcon name="search" size={18}/></span>
@@ -1265,6 +1320,7 @@
         <button class="dw-chip" class:is-active={scope.mayDos === 'any' || activeStatuses.length > 0} aria-pressed={scope.mayDos === 'any' || activeStatuses.length > 0} disabled={libraryView === 'maydos'} title={libraryView === 'maydos' ? 'MayDos view includes entries with actions' : 'Filter entries with any saved MayDos'} on:click={() => { mayDoFilter = mayDoFilter ? '' : 'any'; mayDoStatuses = []; }}><AppIcon name="maydos" size={14}/>MayDos</button>
         <button class="dw-chip" class:is-active={scope.starred} aria-pressed={scope.starred} disabled={libraryView === 'starred'} title={libraryView === 'starred' ? 'Starred view includes starred entries' : 'Filter starred entries'} on:click={() => (starredOnly = !starredOnly)}><AppIcon name="star" size={14}/>Starred</button>
         <button class="dw-btn-secondary dw-btn-compact" class:filters-active={Boolean(optionalFilters)} aria-expanded={filtersOpen} bind:this={filterButton} aria-controls="note-filters" on:click={() => (filtersOpen = !filtersOpen)}><AppIcon name="filter" size={16}/>Filters</button>
+        {#if !navigationOpen}<button type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon review-date-action" bind:this={reviewShortcut} aria-expanded={reviewVisible} on:click={openReview}><AppIcon name="date" size={16}/>Review this week</button>{/if}
         {#if canAskResults}<button class="dw-btn-secondary dw-btn-compact dw-with-icon" on:click={askResults}><AppIcon name="sparkles" size={16}/>Ask these results</button>{/if}
         {#if askSession && !askVisible && !selectedFile}<button class="dw-text-btn dw-with-icon" on:click={showAsk}><AppIcon name="sparkles" size={16}/>Back to answer</button>{/if}
         <label class="sort-label">Sort
@@ -1377,7 +1433,7 @@
     </div>
     </EntryListPane>
       {#if selectedFile}
-        <EntryReader title={entryPresentation(selectedNote || { jsonFile: selectedFile }).title} dateLabel={entryPresentation(selectedNote || { jsonFile: selectedFile }).dateLabel} starred={Boolean(selectedNote?.transcriptionJson?.starred)} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} previousDisabled={requestBusy || committedKey !== searchKey || !adjacentEntry(visibleItems, selectedFile, -1)} nextDisabled={requestBusy || committedKey !== searchKey || (!adjacentEntry(visibleItems, selectedFile, 1) && (!entryPage?.hasMore || cursorExpired || !visibleItems.some(note => note.jsonFile === selectedFile)))} panelHidden={askVisible} hasAnswer={Boolean(askSession)} bind:heading={detailHeading} bind:scrollElement={detailScroll} on:scroll={() => saveReader()} on:previous={() => stepEntry(-1)} on:next={() => stepEntry(1)} on:close={closeDetail} on:answer={showAsk} on:star={() => starNote(selectedFile, !selectedNote?.transcriptionJson?.starred)}>
+        <EntryReader title={entryPresentation(selectedNote || { jsonFile: selectedFile }).title} dateLabel={entryPresentation(selectedNote || { jsonFile: selectedFile }).dateLabel} starred={Boolean(selectedNote?.transcriptionJson?.starred)} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} previousDisabled={requestBusy || committedKey !== searchKey || !adjacentEntry(visibleItems, selectedFile, -1)} nextDisabled={requestBusy || committedKey !== searchKey || (!adjacentEntry(visibleItems, selectedFile, 1) && (!entryPage?.hasMore || cursorExpired || !visibleItems.some(note => note.jsonFile === selectedFile)))} panelHidden={askVisible || reviewVisible} hasAnswer={Boolean(askSession)} hasReview={Boolean(reviewSession && reviewSourceFile === selectedFile)} bind:heading={detailHeading} bind:scrollElement={detailScroll} on:scroll={() => saveReader()} on:previous={() => stepEntry(-1)} on:next={() => stepEntry(1)} on:close={closeDetail} on:answer={showAsk} on:review={showReview} on:star={() => starNote(selectedFile, !selectedNote?.transcriptionJson?.starred)}>
             {#if cursorExpired}<p class="outside-results" role="status">Results changed or expired. <button class="dw-text-btn" disabled={requestBusy} on:click={refreshResults}>Refresh results</button></p>
             {:else if moreError}<p class="dw-error" role="alert">{moreError} <button class="dw-text-btn" on:click={loadMore}>Retry loading more</button></p>{/if}
             {#if outsideResults}<p class="outside-results" role="status">This entry is outside the current results. <button class="dw-text-btn" on:click={closeDetail}>Close entry</button></p>{/if}
@@ -1430,6 +1486,11 @@
           />
         {/key}
       {/if}
+      {#if reviewSession}
+        <JournalReview bind:this={reviewPanel} range={reviewSession.range} hidden={!reviewVisible} {connected}
+          on:close={closeReview} on:source={openReviewSource} on:moment={event => openSavedMoment(event.detail, true)}
+          on:settings={() => dispatch('configurecleanup')} />
+      {/if}
   </div>
 </section>
 
@@ -1455,6 +1516,7 @@
   .library-links .nav-label { flex: 1; }
   .library-links .nav-count { font-size: 0.75rem; font-variant-numeric: tabular-nums; }
   .date-heading { margin-top: 0.6rem; }
+  @media (max-width: 959px), (pointer: coarse) { .review-date-action { min-height: 44px; } }
   summary { cursor: pointer; padding: 0.5rem 0; color: var(--dw-text); font-size: 0.875rem; }
   .outside-results { font-size: 0.8125rem; padding: 0.5rem; border-bottom: 1px solid var(--dw-border); }
   .maydo-filters { display: flex; flex-wrap: wrap; gap: 0.5rem; border: 1px solid var(--dw-border); border-radius: 0.5rem; padding: 0.5rem; max-width: 100%; }
