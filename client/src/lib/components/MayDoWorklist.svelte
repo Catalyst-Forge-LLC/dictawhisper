@@ -44,7 +44,7 @@
   let choosingExport = false;
   let exportSelection = new Map();
   let exportItems = null;
-  let exportResult = 0;
+  let handoffResult;
   let exportButton;
   let reviewExportButton;
   let resultsList;
@@ -171,7 +171,7 @@
   }
 
   async function startExport() {
-    exportResult = 0;
+    handoffResult = null;
     choosingExport = true;
     await tick();
     (resultsList?.querySelector('input[type="checkbox"]') || heading)?.focus({ preventScroll: true });
@@ -189,11 +189,11 @@
     exportItems = exportItems.filter(row => key(row) !== key(item));
   }
 
-  async function finishExport(count = 0) {
+  async function finishExport(result = null) {
     choosingExport = false;
     exportItems = null;
     exportSelection = new Map();
-    exportResult = count;
+    handoffResult = result;
     await tick();
     (exportButton && !exportButton.disabled ? exportButton : heading)?.focus({ preventScroll: true });
   }
@@ -253,7 +253,7 @@
     <header class="action-heading">
       <h2 bind:this={heading} tabindex="-1">MayDo actions</h2>
       {#if !choosingExport}<button class="dw-btn-secondary dw-btn-compact dw-with-icon" type="button" bind:this={exportButton}
-        disabled={!connected || !rows.length} on:click={startExport}><AppIcon name="download" size={16}/>Export to ExoMetaCortex</button>{/if}
+        disabled={!connected || !rows.length} on:click={startExport}><AppIcon name="link" size={16}/>Handoff to ExoMetaCortex</button>{/if}
     </header>
     <div class="statuses" role="group" aria-label="Filter MayDo status">
       {#each statuses as option}
@@ -261,15 +261,18 @@
       {/each}
     </div>
     {#if choosingExport}
-      <div class="actions export-toolbar" aria-label="Choose MayDos for export" role="group">
-        <p role="status">{exportSelection.size ? `${exportSelection.size} of ${MAX_MAY_DO_HANDOFF_ITEMS} chosen` : 'Check the MayDos to export.'}</p>
+      <div class="actions export-toolbar" aria-label="Choose MayDos for handoff" role="group">
+        <p role="status">{exportSelection.size ? `${exportSelection.size} of ${MAX_MAY_DO_HANDOFF_ITEMS} chosen` : 'Check the MayDos to hand off.'}</p>
         <button type="button" class="dw-btn-primary dw-btn-compact" bind:this={reviewExportButton} disabled={!connected || !exportSelection.size}
-          on:click={() => exportItems = [...exportSelection.values()]}>Review export</button>
-        <button type="button" class="dw-text-btn" on:click={() => finishExport()}>Cancel export</button>
+          on:click={() => exportItems = [...exportSelection.values()]}>Review handoff</button>
+        <button type="button" class="dw-text-btn" on:click={() => finishExport()}>Cancel handoff</button>
       </div>
     {/if}
-    {#if exportResult}
-      <p role="status">Export prepared for {exportResult} {exportResult === 1 ? 'MayDo' : 'MayDos'}. In ExoMetaCortex, open <strong>MayDos → From DictaWhisper</strong> and choose the downloaded file.</p>
+    {#if handoffResult?.kind === 'direct'}
+      {@const { added, updated, unchanged, older } = handoffResult.receipt}
+      <p role="status"><strong>{handoffResult.archiveLabel} confirmed the handoff.</strong> {added} added · {updated} updated · {unchanged} already current{older ? ` · ${older} older copies skipped` : ''}</p>
+    {:else if handoffResult?.kind === 'file'}
+      <p role="status">Export prepared for {handoffResult.count} {handoffResult.count === 1 ? 'MayDo' : 'MayDos'}. In ExoMetaCortex, open <strong>MayDos → From DictaWhisper</strong> and choose the downloaded file.</p>
     {/if}
     {#if !connected}<p class="dw-muted" role="status">Reconnect to load or change MayDos.</p>{/if}
     {#if statusError}<p class="dw-error" role="alert">{statusError}</p>{/if}
@@ -293,7 +296,7 @@
               <h3>
                 {#if choosingExport}
                   <label class="export-option">
-                    <input type="checkbox" aria-label={`Include ${row.title} from ${row.recordingTitle} in export`}
+                    <input type="checkbox" aria-label={`Include ${row.title} from ${row.recordingTitle} in handoff`}
                       checked={exportSelection.has(key(row))} disabled={!exportSelection.has(key(row)) && exportSelection.size >= MAX_MAY_DO_HANDOFF_ITEMS}
                       on:change={event => chooseForExport(row, event.currentTarget.checked)}/>
                     {row.title}
@@ -331,7 +334,7 @@
   </div>
   {#if exportItems}
     <MayDoHandoffDialog items={exportItems} {labels} {connected} on:remove={event => removeFromExport(event.detail)}
-      on:close={event => returnToExport(event.detail)} on:download={event => finishExport(event.detail)}/>
+      on:close={event => returnToExport(event.detail)} on:complete={event => finishExport(event.detail)}/>
   {/if}
 </section>
 

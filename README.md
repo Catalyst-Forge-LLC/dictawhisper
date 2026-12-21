@@ -122,7 +122,9 @@ Open **MayDos → Actions** to review individual actions across recordings. Swit
 
 Choose **Compare duplicates** to see possible repeats side by side, including their individual statuses and source quotes. Open or play either source when available, then use **Back to MayDos** to continue. Check the actions you want together and choose **Save group**. Reopen it from **Review group** to change membership or ungroup. Grouping preserves each action’s status and source. Suggestions use local action titles and work with the model offline.
 
-To share chosen actions, use **MayDos → Actions → Export to ExoMetaCortex**. Check up to 50, then **Review export** and download the file. In ExoMetaCortex, open **MayDos → From DictaWhisper**, select the file, and confirm the destination archive. The imported MayDos keep their exported statuses and source links. Use a DictaWhisper address the destination device can open. When a passage can no longer be located, the link opens the recording’s MayDos if the recording is still available. To share later status changes, export and import again.
+To share chosen actions, use **MayDos → Actions → Handoff to ExoMetaCortex**. Check up to 50, then **Review handoff**. Enter the ExoMetaCortex address and choose the destination archive in its window. Return to DictaWhisper and choose **Send to** the named archive. The review remembers the ExoMetaCortex address in this browser. Use an address you trust and a DictaWhisper source address the device can open.
+
+The same review offers **Download**. In ExoMetaCortex, open **MayDos → From DictaWhisper**, choose the file, and confirm the destination archive. Both paths preserve the MayDos’ statuses and source links. When a passage can no longer be located, the link opens the recording’s MayDos if the recording is still available. Run another handoff to bring over later status changes.
 
 In a recording’s MayDos tab, use Select, Mark done, Reopen, or Restore. More offers every status, and Undo is available for five seconds. Expand **Source quote** to copy it. **Play source** appears when timing is available.
 

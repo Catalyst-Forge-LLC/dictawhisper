@@ -113,15 +113,23 @@ Choose which actions to include and save a group. Store membership by stable rec
 
 **Verification:** include matches beyond the first page, status and date filters, cross-status suggestions, a checked subset, playback and return focus, group reopening and ungrouping, moved and unavailable members, stale writes, status Undo, and a narrow view.
 
-## UX28 · Hand off chosen MayDos to ExoMetaCortex
+## UX28 · Hand off chosen MayDos by file
 
-In **MayDos → Actions**, choose **Export to ExoMetaCortex**. Check individual rows across statuses and filters, then review the explicit set before download. The status named **Selected** does not add an action to the export on its own. The review shows each action’s status and the address to use for DictaWhisper links. If an item goes missing or changes status before export, the server rejects the batch so the user can review it again.
+In **MayDos → Actions**, choose **Handoff to ExoMetaCortex**. Check individual rows across statuses and filters, then use **Review handoff** and **Download**. The status named **Selected** does not add an action to the handoff on its own. The review shows each action’s status and the address to use for DictaWhisper links. If an item goes missing or changes status before preparation, the server rejects the batch so the user can review it again.
 
 The versioned file carries up to 50 titles, current statuses, source quotes, recording dates and titles, stable IDs, and links. It leaves audio, full transcripts, and filesystem paths in DictaWhisper. Open **MayDos → From DictaWhisper** in ExoMetaCortex, choose the file, and confirm its import into the displayed archive. Repeat imports retain one snapshot per recording/action pair. A newer export can update an imported snapshot. Existing ExoMetaCortex review and Care decisions keep their own state.
 
 Source links locate the recording by stable ID and verify the current MayDo passage before opening it with audio paused. A later re-extraction may move the cue if it keeps the action ID but finds different wording. If verification fails, open the recording’s MayDos and identify the missing passage. The destination device must be able to reach the chosen DictaWhisper address.
 
 **Verification:** export two deliberately checked actions with different statuses, review the chosen archive, import twice, reload, open a source and play from the cue, verify fallback on stale evidence, then test malformed files and edited statuses. Exercise both layouts with synthetic records and no model.
+
+## UX29 · Send MayDos directly to a chosen archive
+
+Use the same selection and review as the file handoff. In the review, enter the ExoMetaCortex browser address and choose **Choose archive**. Choose the archive in the ExoMetaCortex window, then return to DictaWhisper and choose **Send to** the named archive. The review shows a confirmation only after ExoMetaCortex acknowledges its archive write. The recipient choice applies to this handoff and the browser remembers the address for next time. The worklist retains the checked actions if the user backs out.
+
+The two browser windows confirm the exact peer origin and session. Opening the chooser and choosing the archive transmit no journal content. **Send** prepares the existing versioned snapshot. The chosen archive receives it through its ordinary import service. If an acknowledgment is lost, retrying uses the same checked snapshot so the import can be acknowledged safely. **Download** stays in the review for blocked pop-ups, an unavailable ExoMetaCortex app, or an offline transfer. Both routes keep the same status and source link semantics.
+
+**Verification:** check two different statuses, reject unrelated window messages, choose an archive other than the receiver’s current preference, verify no import until **Send**, and check the named receipt. Confirm the chosen archive alone has the items, then open a paused source passage. Block or close the chooser and verify that the same reviewed items can still be downloaded.
 
 ## Shared interface, data, and privacy decisions
 
@@ -145,6 +153,7 @@ Source links locate the recording by stable ID and verify the current MayDo pass
 | Continuity | UX26 What changed? | Verified with a synthetic thread | Paired, playable changes from the whole thread or selected links. Real-model relevance and interpretation remain to be evaluated. |
 | Continuity | UX27 Review MayDos across recordings | Verified with synthetic recordings | Full-journal action worklist, playable sources, and user-chosen groups with independent statuses. Duplicate suggestion relevance in the real journal remains to be evaluated. |
 | Handoff | UX28 Hand off chosen MayDos | Verified in both apps with synthetic data | Explicit export and archive import preserve statuses and return links. The receiving device needs access to the chosen DictaWhisper address. |
+| Handoff | UX29 Send directly to a chosen archive | Verified in both apps with synthetic data | Confirmed named destination, preserved statuses and source links, and verified download when the popup was blocked. |
 
 Proposed acceptance measures include time and clicks to the correct source, how often search surfaces a playable passage in the first results, whether the answer is supported by its citations, retention of human state through retries, and responsiveness during local indexing. Establish a baseline with synthetic fixtures, then compare representative recordings the operator chooses. These are verification targets.
 
@@ -231,3 +240,9 @@ Package verification uses the public `dictawhisper` root. Root `package.json` ow
 - The ExoMetaCortex preview confirms the destination archive. It validates the entire file before committing, retains all four statuses, and stores the imported snapshot separately from native MayDos and Care. Identical imports are repeatable, newer snapshots can update items, and older snapshots are skipped. Reimport to bring over a later status change.
 - A synthetic browser session checked a Selected action and a Done action in separate tabs, reviewed the file at 390px, and imported both into the isolated Demo archive. An invalid file was rejected, reimport added no duplicates, and reload retained both statuses. The Done filter narrowed the list. The supplier call opened from ExoMetaCortex at 0:45 with playback paused, played on request, and reloaded at the same paused cue. Automated tests cover recording moves, stale or removed evidence, and export status changes.
 - DictaWhisper passed 302 tests, typecheck, and production build. ExoMetaCortex passed 244 tests and its production build. LocalHelm resolved DictaWhisper’s public root at 0.1.21. The root `package.json` is the version source, the root README is the package documentation, and prepack runs `pnpm build`. The 139-file dry run included the handoff and source routes, runtime modules and built UI.
+
+### UX29 execution · 2026-12-21
+
+- The same checked batch can go to the archive chosen in the ExoMetaCortex window or to a file. DictaWhisper prepares the batch only when the user sends or downloads it. The browser binds the direct send to the chosen window, origin, session, and archive. An uncertain receipt can be retried with the same snapshot. ExoMetaCortex imports through its existing archive writer and counts additions, updates, current copies, and older copies skipped.
+- In a paired synthetic browser test with DictaWhisper at 390px, a Selected action and a Done action went to Demo while Personal remained the preferred archive. Choosing Demo alone created no archive write or export request. The sender displayed a receipt for two additions, restored focus, and ignored an unrelated session message. The imported Done action opened its source at 0:45 with playback paused and played on request. A blocked popup retained both checked actions for download. Escape returned focus to the review button, and Enter reopened the review and confirmed the destination.
+- DictaWhisper passed 305 tests, typecheck, and runtime and client builds. ExoMetaCortex passed 247 tests and its production build. Protocol tests cover incorrect window, origin, session, or archive, exact retries, and malformed acknowledgment counts. LocalHelm resolved DictaWhisper’s public root at 0.1.21. Its root `package.json` is the version source and the root README supplies package documentation. The 139-file npm dry run included the built handoff UI and source and export runtime. Prepack runs `pnpm build`.

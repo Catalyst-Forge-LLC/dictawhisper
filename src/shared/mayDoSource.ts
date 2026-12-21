@@ -10,8 +10,12 @@ export function isMayDoSourceIdentity(value: { entryId?: unknown; id?: unknown }
 
 export function parseMayDoSourceOrigin(raw: unknown): string | null {
   if (typeof raw !== 'string' || !/^https?:\/\/[^/?#@\\]+\/?$/i.test(raw.trim()) || /\p{Cc}/u.test(raw)) return null;
-  const url = URL.parse(raw.trim());
-  return url && url.href === `${url.origin}/` ? url.origin : null;
+  try {
+    const url = new URL(raw.trim());
+    return url.href === `${url.origin}/` ? url.origin : null;
+  } catch {
+    return null;
+  }
 }
 
 export function parseMayDoSourceParams(params: URLSearchParams): MayDoSourceIdentity | null {
