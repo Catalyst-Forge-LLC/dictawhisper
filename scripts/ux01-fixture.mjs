@@ -384,7 +384,7 @@ if (smallFixture) {
     || (reviewFixture && route.path === '/notes/review')
     || (threadFixture && ['/notes/related', '/notes/threads', '/notes/threads/open'].includes(route.path))
     || (changeFixture && route.path === '/notes/threads/changes')
-    || (mayDoWorklistFixture && ['/notes/may-dos/worklist', '/notes/may-dos/duplicates', '/notes/may-dos/group'].includes(route.path))
+    || (mayDoWorklistFixture && ['/notes/may-dos/worklist', '/notes/may-dos/duplicates', '/notes/may-dos/group', '/notes/may-dos/source', '/notes/may-dos/handoff'].includes(route.path))
     || (continuityFixture && ['/notes/chapters', '/notes/follow-up'].includes(route.path))
     || (cleanupPreviewFixture && route.path.startsWith('/notes/cleanup-preview')))) {
     app[route.method.toLowerCase()](route.path, route.handler);

@@ -38,6 +38,6 @@ export function effectiveSettings(config: DictaConfig = activeConfig, configPath
    cleanup:{...config.ollanet,queue:config.queues.processing,...mayDoCapabilities()},
    search:{...config.journal},
    network:{...config.http,listenHost:apiListenHost(config),apiUrl:`http://${apiListenHost(config)==='0.0.0.0'||apiListenHost(config)==='::'?'127.0.0.1':apiListenHost(config)}:${config.http.port}`,servesInbox:process.env.DICTA_SERVE_UI==='1'||process.env.DICTA_SERVE_UI==='true'},
-   integrations:{mcp:{command:process.execPath,args:compiled?[mcp]:['--experimental-strip-types',mcp],env:{DICTA_CONFIG:configPath}},exoMetaCortex:'Not connected; integration is planned.'},
+   integrations:{mcp:{command:process.execPath,args:compiled?[mcp]:['--experimental-strip-types',mcp],env:{DICTA_CONFIG:configPath}},exoMetaCortex:'Export chosen actions from MayDos → Actions, then import the file in ExoMetaCortex.'},
  };
 }

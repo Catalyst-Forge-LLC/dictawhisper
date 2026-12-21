@@ -22,6 +22,8 @@ File paths are resolved against configured roots, including existing parent real
 | POST | `/transcribe/force`, `/process/force`, `/process/skip` | Retry transcription, retry cleanup, or retain Original and skip cleanup. |
 | GET | `/notes/may-dos/capabilities` | Extraction availability and configuration remedy. |
 | POST | `/notes/may-dos/extract` | `{file}` explicitly extracts grounded suggestions, preserving decided actions and current human edits. |
+| POST | `/notes/may-dos/handoff` | `{origin,items:[{entryId?,file?,id,expectedStatus}]}` produces a versioned ExoMetaCortex import file for 1–50 explicitly chosen actions. A changed status or missing action fails the batch with `stale_maydo` (409). |
+| GET | `/notes/may-dos/source` | `{entryId,id}` resolves a stable handoff link. Opens the current verified passage where available, or returns the recording for a MayDos fallback. |
 | GET/POST | `/tools/may-dos/backfill` | Persisted scoped extraction job. POST Start `{year?,refresh?}`, or `{action:stop\|resume\|retry_failed,id}`. Stop finishes the current entry. Restart requires explicit Resume. |
 | GET | `/notes/trash` | Retained bundles and recovery-needed receipts. |
 | POST | `/notes/trash/remove` | `{file,requestId?}`. UUID receipt is idempotent for the same removal. Hash-verified bundle includes sidecar, working audio, `_original` and `_clean` variants. Acknowledgment supplies `trashId`, `entryId`, and original path. |
@@ -44,7 +46,9 @@ The irreversible `delete-transcription` socket event is deprecated and removes n
 
 HTTP callers can opt into the page contract with `GET /notes/search?page=1`: `items`, `total`, `countKind` (`exact` or `ranked`), `hasMore`, `nextCursor`, and actual `mode`. Ranked responses also include `candidateLimit` (500) and `expiresAt` (60 seconds). Pass `cursor` with the same query/filter/sort parameters to continue. Cursor errors return `invalid_cursor` (400) or `cursor_expired` (409); refresh by omitting the cursor. Without `page=1`, the legacy `{ hits, count }` response remains available; its `count` is the returned array length, not a corpus total. Existing MCP search keeps its array response.
 
-Sidecars store a `mayDos` array (ID, title, verb, source quote, audio start/end, status, and timestamps), plus `mayDoExtraction` version, source hash, model, host, and timestamp. Failures set `mayDoError` without replacing existing actions. ExoMetaCortex synchronization is a future step.
+Sidecars store a `mayDos` array (ID, title, verb, source quote, audio start/end, status, and timestamps), plus `mayDoExtraction` version, source hash, model, host, and timestamp. Failures set `mayDoError` without replacing existing actions.
+
+The handoff response uses `schema: "dictawhisper.maydo-handoff"`, `version: 1`, an `exportedAt` UTC timestamp, and `items` with stable recording and action IDs, their statuses and titles, and source context and links. An item needs either a stable `entryId` or an allowlisted sidecar `file`. A legacy recording gets an ID after the export selection is validated. Supply the HTTP(S) origin that the receiving device uses to open DictaWhisper. The response contains no sidecar paths, audio, or full transcript. Import the file explicitly in ExoMetaCortex.
 
 API clients retain `mayDoCount` and numeric `skipped` compatibility. Summaries also expose `mayDoTotalCount`, `mayDoStatusCounts`, and `skipReasons`. `POST /tools/may-dos/backfill` accepts `action: start | stop | resume | retry_failed`, plus `id` for stale-job protection; Start accepts `year` and `refresh`. `GET /notes/may-dos/capabilities` reports configuration availability without calling the model.
 

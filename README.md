@@ -122,6 +122,8 @@ Open **MayDos → Actions** to review individual actions across recordings. Swit
 
 Choose **Compare duplicates** to see possible repeats side by side, including their individual statuses and source quotes. Open or play either source when available, then use **Back to MayDos** to continue. Check the actions you want together and choose **Save group**. Reopen it from **Review group** to change membership or ungroup. Grouping preserves each action’s status and source. Suggestions use local action titles and work with the model offline.
 
+To share chosen actions, use **MayDos → Actions → Export to ExoMetaCortex**. Check up to 50, then **Review export** and download the file. In ExoMetaCortex, open **MayDos → From DictaWhisper**, select the file, and confirm the destination archive. The imported MayDos keep their exported statuses and source links. Use a DictaWhisper address the destination device can open. When a passage can no longer be located, the link opens the recording’s MayDos if the recording is still available. To share later status changes, export and import again.
+
 In a recording’s MayDos tab, use Select, Mark done, Reopen, or Restore. More offers every status, and Undo is available for five seconds. Expand **Source quote** to copy it. **Play source** appears when timing is available.
 
 Extract again refreshes suggestions while retaining stable IDs and selected, completed, and dismissed decisions. Out-of-date and failed extraction are explicit. Saved actions remain usable when the optional cleanup model is unavailable.
@@ -134,7 +136,7 @@ Backfill scope and acknowledged outcomes are saved on disk; extracted actions re
 
 Reader More → Move to Trash waits for a verified whole-entry bundle receipt, then offers eight-second Undo. Settings → Data and maintenance restores later; collisions keep both. Replacement requires a preview and saves the existing bundle in Trash. Assign recording date moves all variants together and records confirmed date provenance. New entries and edits receive stable IDs; explicit legacy backfill is available in maintenance.
 
-Settings shows effective folders, models, processing destinations, search coverage, and MCP configuration. The default transcription model is editable here and saves immediately. Edit the loaded file and restart for other configuration options. Maintenance includes scoped MayDo extraction, reviewed cleanup retries, tag merge preview/apply, and check-only audio scanning with separate reviewed marking. Help follows search, reading/listening, capture, MayDos, and recovery tasks. On small screens access Help through Settings. No ExoMetaCortex synchronization is active.
+Settings shows effective folders, models, processing destinations, search coverage, and MCP configuration. The default transcription model is editable here and saves immediately. Edit the loaded file and restart for other configuration options. Maintenance includes scoped MayDo extraction, reviewed cleanup retries, tag merge preview/apply, and check-only audio scanning with separate reviewed marking. Help follows search, reading/listening, capture, MayDos, and recovery tasks. On small screens access Help through Settings.
 
 For HTTP pagination, sidecar fields, and backfill actions, see the [HTTP reference](https://dictawhisper.com/docs/http).
 

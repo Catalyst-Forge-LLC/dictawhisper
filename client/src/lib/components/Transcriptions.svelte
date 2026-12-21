@@ -2,6 +2,7 @@
   import AppIcon from './AppIcon.svelte';
   import { onMount, onDestroy, tick, createEventDispatcher } from 'svelte';
   import { inboxPath, isFilenameQuery, parseCueHash, parseInboxUrl, tightenFilenameHits } from '../inboxUrl.js';
+  import { parseMayDoSourceParams } from '../../../../src/shared/mayDoSource.ts';
   import { adjacentEntry, chooseCalendarDate, chooseCustomDate, clearOptionalFilters, createWorkspaceSession, MAY_DO_STATUSES, scopeOf, workspaceKey } from '../workspaceState.js';
   import { displayName } from '../markPreview.js';
   import NoteList from './NoteList.svelte';
@@ -58,6 +59,10 @@
   let browseController;
   let historyReplay = false;
   let navigationRequest = 0;
+  let incomingMayDo = null;
+  let incomingMayDoRequest;
+  let incomingMayDoMessage = '';
+  let incomingMayDoError = '';
   let browseSort = '';
   let wasSearching = false;
   let compactMedia;
@@ -447,7 +452,7 @@
   }
 
   function writeInboxUrl(kind = 'replace') {
-    if (applyingUrl || historyReplay || !indexReady || kind === 'none') return;
+    if (applyingUrl || historyReplay || !indexReady || incomingMayDo || kind === 'none') return;
     const next = inboxPath(inboxState());
     const current = `${location.pathname}${location.search}${location.hash}`;
     const state = { ...history.state, dwWorkspace: historySnapshot() };
@@ -465,11 +470,46 @@
 
   function applyInboxUrl(search = location.search) {
     applyingUrl = true;
-    const parsed = parseInboxUrl(search);
+    clearIncomingMayDo();
+    const params = new URLSearchParams(search);
+    const hasMayDoLink = params.has('sourceEntry') || params.has('sourceMayDo');
+    const parsed = parseInboxUrl(hasMayDoLink ? 'view=maydos' : params);
+    if (hasMayDoLink) {
+      incomingMayDo = parseMayDoSourceParams(params);
+      if (!incomingMayDo) incomingMayDoError = 'This MayDo source link is incomplete or invalid.';
+    }
     assignFilters(parsed);
-    landCue = parseCueHash(location.hash);
+    landCue = hasMayDoLink ? null : parseCueHash(location.hash);
     applyingUrl = false;
     return parsed;
+  }
+
+  function clearIncomingMayDo() {
+    incomingMayDoRequest?.abort();
+    incomingMayDoRequest = undefined;
+    incomingMayDo = null;
+    incomingMayDoError = '';
+    incomingMayDoMessage = '';
+  }
+
+  async function openIncomingMayDo() {
+    if (!incomingMayDo || incomingMayDoRequest) return;
+    const request = new AbortController();
+    incomingMayDoRequest = request;
+    incomingMayDoError = '';
+    try {
+      const source = await fetchJson(`/notes/may-dos/source?${new URLSearchParams(incomingMayDo)}`, request.signal);
+      if (incomingMayDoRequest !== request) return;
+      if (!source.file) throw new Error('Could not open this MayDo source. Try again.');
+      if (source.issue === 'maydo_unavailable') incomingMayDoMessage = 'The linked MayDo is unavailable. The original recording is open.';
+      else if (source.issue === 'passage_unavailable') incomingMayDoMessage = 'The linked passage is unavailable. The recording’s MayDos are open.';
+      worklistSource = mayDoActions;
+      await openEntry({ file: source.file, reference: source.reference, tab: source.reference ? 'transcript' : 'maydos' }, { kind: 'none', focus: true });
+    } catch (error) {
+      if (incomingMayDoRequest === request) incomingMayDoError = error.message || 'Could not open this MayDo source. Try again.';
+    } finally {
+      if (incomingMayDoRequest === request) incomingMayDoRequest = undefined;
+    }
   }
 
   async function restoreList(anchor) {
@@ -595,6 +635,7 @@
 
   function scheduleFilter(key) {
     saveListAnchor();
+    if (key !== lastSearchKey) clearIncomingMayDo();
     lastSearchKey = key;
     filterRequest += 1; browseRequest += 1; browseBusy = false;
     searchController?.abort(); browseController?.abort(); moreController?.abort(); moreRequest += 1; moreBusy = false;
@@ -944,11 +985,18 @@
       if (window.innerWidth < 1200) navigationOpen = false;
       overlay = '';
       if (worklistSource) void closeDetail();
-      else void focusMayDoWorklist();
+      else {
+        if (incomingMayDo) {
+          clearIncomingMayDo();
+          writeInboxUrl('push');
+        }
+        void focusMayDoWorklist();
+      }
       return;
     }
     navigationRequest += 1;
     saveListAnchor(); saveReader(); writeInboxUrl();
+    clearIncomingMayDo();
     worklistSource = false;
     if (overlay === 'threads') overlay = '';
     assignFilters(clearOptionalFilters({ ...inboxState(), view, q: '', sort: '', mode: '' }));
@@ -1007,7 +1055,10 @@
     const anchor = saveListAnchor(jsonFile);
     saveReader(true);
     overlay = '';
-    if (kind !== 'none') writeInboxUrl();
+    if (kind !== 'none') {
+      writeInboxUrl();
+      clearIncomingMayDo();
+    }
     if (enteringWorklistSource) worklistSource = true;
     const request = ++detailRequest;
     selectedFile = jsonFile;
@@ -1084,6 +1135,7 @@
   async function closeDetail() {
     navigationRequest += 1;
     saveReader(true); saveListAnchor(); writeInboxUrl();
+    clearIncomingMayDo();
     const returnToWorklist = mayDoActions && worklistSource;
     worklistSource = false;
     const file = returnFocusFile || selectedFile;
@@ -1324,12 +1376,13 @@
       detailRequest += 1; restoringReader = false; detailLoading = false; detailError = '';
       selectedPassage = null; passageRequest = null; selectedMoment = null;
       returnFocusPlay = false; returnMoment = null;
+      if (incomingMayDo) void openIncomingMayDo();
     }
     await tick();
     lastSearchKey = workspaceKey(inboxState());
     historyReplay = false;
     await runRemoteFilter();
-    if (navigation !== navigationRequest) return;
+    if (navigation !== navigationRequest || incomingMayDo) return;
     if (reviewSession && previousFile === reviewSourceFile && (parsed.file || '') === reviewSession.originFile) {
       await showReview();
     } else if (threadSession && previousFile === threadSourceFile && (parsed.file || '') === threadSession.originFile) {
@@ -1367,7 +1420,8 @@
     void loadMeta();
     const snapshot = history.state?.dwWorkspace;
     worklistSource = Boolean(parsed.file && snapshot?.worklistSource);
-    if (parsed.file) void openEntry({ file: parsed.file, reference: snapshot?.passage, momentOrigin: snapshot?.returnMoment,
+    if (incomingMayDo) void openIncomingMayDo();
+    else if (parsed.file) void openEntry({ file: parsed.file, reference: snapshot?.passage, momentOrigin: snapshot?.returnMoment,
       returnFocusPlay: snapshot?.returnFocusPlay }, { kind: 'none', cue: landCue });
     writeInboxUrl();
     return () => {
@@ -1375,7 +1429,7 @@
       socket.off('notes-index', onNotesIndex); socket.off('transcription', onTranscription);
       window.removeEventListener('popstate', onPopState); window.removeEventListener('pagehide', saveWorkspace); compactMedia.removeEventListener('change', onPaneResize);
       clearTimeout(searchTimer); filterRequest += 1; browseRequest += 1; detailRequest += 1; momentsRequest += 1;
-      searchController?.abort(); browseController?.abort(); moreController?.abort(); moreRequest += 1; moreBusy = false;
+      searchController?.abort(); browseController?.abort(); moreController?.abort(); incomingMayDoRequest?.abort(); moreRequest += 1; moreBusy = false;
     };
   });
 </script>
@@ -1559,6 +1613,11 @@
         </div>
       {/if}
     </div>
+    {#if !selectedFile && incomingMayDoError}
+      <p class="dw-error" role="alert">{incomingMayDoError} {#if incomingMayDo}<button class="dw-text-btn" on:click={openIncomingMayDo}>Retry opening source</button>{/if}</p>
+    {:else if !selectedFile && incomingMayDoRequest}
+      <p class="dw-muted" role="status">Opening MayDo source…</p>
+    {/if}
     {#if worklistMounted}
       <MayDoWorklist bind:this={worklistPanel} {connected} hidden={!actionsVisible} filters={actionFilters} version={worklistVersion}
         saveStatus={setMayDoStatus} on:source={openMayDoSource} />
@@ -1619,6 +1678,7 @@
             {#if selectedMoment?.textStale || selectedMoment?.audioStale}
               <p class="outside-results" role="status">{selectedMoment.textStale ? 'The transcript changed since you saved this moment.' : ''} {selectedMoment.audioStale ? 'The saved audio position is unavailable.' : ''}</p>
             {/if}
+            {#if incomingMayDoMessage}<p class="outside-results" role="status">{incomingMayDoMessage}</p>{/if}
             {#if detailError}<p class="dw-error" role="alert">{detailError}</p><button class="dw-btn-secondary" on:click={() => { void openEntry({ file: selectedFile, reference: selectedPassage }, { kind: 'none', keepFocus: true }); }}>Retry opening entry</button>
             {:else if detailLoading}<p class="dw-empty">Loading entry…</p>
             {:else if selectedNote}

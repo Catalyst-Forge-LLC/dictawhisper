@@ -1,10 +1,12 @@
 <script>
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte';
+  import { MAX_MAY_DO_HANDOFF_ITEMS } from '../../../../src/shared/mayDoHandoff.ts';
   import { MAY_DO_PRIMARY, MAY_DO_STATUSES } from '../../../../src/shared/mayDoState.ts';
   import { calendarDayLabel } from '../calendar.js';
   import { passagePlayLabel, requestJournalLinks } from '../journalLinks.js';
   import AppIcon from './AppIcon.svelte';
   import MayDoComparison from './MayDoComparison.svelte';
+  import MayDoHandoffDialog from './MayDoHandoffDialog.svelte';
 
   export let connected = false;
   export let hidden = false;
@@ -39,6 +41,13 @@
   let notice = '';
   let undo = null;
   let undoButton;
+  let choosingExport = false;
+  let exportSelection = new Map();
+  let exportItems = null;
+  let exportResult = 0;
+  let exportButton;
+  let reviewExportButton;
+  let resultsList;
 
   $: filterKey = serialize(filters);
   $: if (mounted && !hidden) synchronize(connected, filterKey, version);
@@ -107,6 +116,11 @@
       nextCursor = response.nextCursor;
       const known = new Set(append ? rows.map(key) : []);
       rows = [...(append ? rows : []), ...items.filter(row => !known.has(key(row)))];
+      if (exportSelection.size) {
+        const selection = new Map(exportSelection);
+        for (const item of items) if (selection.has(key(item))) selection.set(key(item), item);
+        exportSelection = selection;
+      }
     } catch (failure) {
       if (loading !== request || request.controller.signal.aborted) return;
       loadError = failure.message;
@@ -156,6 +170,42 @@
     else void load(false, Math.max(pageSize, rows.length), true);
   }
 
+  async function startExport() {
+    exportResult = 0;
+    choosingExport = true;
+    await tick();
+    (resultsList?.querySelector('input[type="checkbox"]') || heading)?.focus({ preventScroll: true });
+  }
+
+  function chooseForExport(item, checked) {
+    const selection = new Map(exportSelection);
+    if (checked && selection.size < MAX_MAY_DO_HANDOFF_ITEMS) selection.set(key(item), item);
+    else if (!checked) selection.delete(key(item));
+    exportSelection = selection;
+  }
+
+  function removeFromExport(item) {
+    chooseForExport(item, false);
+    exportItems = exportItems.filter(row => key(row) !== key(item));
+  }
+
+  async function finishExport(count = 0) {
+    choosingExport = false;
+    exportItems = null;
+    exportSelection = new Map();
+    exportResult = count;
+    await tick();
+    (exportButton && !exportButton.disabled ? exportButton : heading)?.focus({ preventScroll: true });
+  }
+
+  async function returnToExport(refresh) {
+    exportItems = null;
+    if (refresh) void load(false, Math.max(pageSize, rows.length), true);
+    await tick();
+    const next = reviewExportButton && !reviewExportButton.disabled ? reviewExportButton : resultsList?.querySelector('input[type="checkbox"]');
+    (next || heading)?.focus({ preventScroll: true });
+  }
+
   async function change(row, next, restoring = false) {
     if (!connected || !saveStatus || pendingRow || row.status === next) return;
     const rowKey = key(row);
@@ -200,12 +250,27 @@
       on:close={closeComparison} on:source={fromComparison} on:groupchange={groupChanged}/>
   {/if}
   <div class:panel-hidden={Boolean(comparison)}>
-    <h2 bind:this={heading} tabindex="-1">MayDo actions</h2>
+    <header class="action-heading">
+      <h2 bind:this={heading} tabindex="-1">MayDo actions</h2>
+      {#if !choosingExport}<button class="dw-btn-secondary dw-btn-compact dw-with-icon" type="button" bind:this={exportButton}
+        disabled={!connected || !rows.length} on:click={startExport}><AppIcon name="download" size={16}/>Export to ExoMetaCortex</button>{/if}
+    </header>
     <div class="statuses" role="group" aria-label="Filter MayDo status">
       {#each statuses as option}
         <button type="button" class="dw-btn-secondary dw-btn-compact" aria-pressed={(status || (counts?.selected ? 'selected' : 'suggested')) === option} on:click={() => selectStatus(option)}>{labels[option]}{#if counts} <span class="dw-muted">{counts[option]}</span>{/if}</button>
       {/each}
     </div>
+    {#if choosingExport}
+      <div class="actions export-toolbar" aria-label="Choose MayDos for export" role="group">
+        <p role="status">{exportSelection.size ? `${exportSelection.size} of ${MAX_MAY_DO_HANDOFF_ITEMS} chosen` : 'Check the MayDos to export.'}</p>
+        <button type="button" class="dw-btn-primary dw-btn-compact" bind:this={reviewExportButton} disabled={!connected || !exportSelection.size}
+          on:click={() => exportItems = [...exportSelection.values()]}>Review export</button>
+        <button type="button" class="dw-text-btn" on:click={() => finishExport()}>Cancel export</button>
+      </div>
+    {/if}
+    {#if exportResult}
+      <p role="status">Export prepared for {exportResult} {exportResult === 1 ? 'MayDo' : 'MayDos'}. In ExoMetaCortex, open <strong>MayDos → From DictaWhisper</strong> and choose the downloaded file.</p>
+    {/if}
     {#if !connected}<p class="dw-muted" role="status">Reconnect to load or change MayDos.</p>{/if}
     {#if statusError}<p class="dw-error" role="alert">{statusError}</p>{/if}
     {#if notice || undo}<div class="actions status-notice">
@@ -218,14 +283,23 @@
       <p class="dw-muted">No {(status || (counts.selected ? 'selected' : 'suggested'))} MayDos in this scope.</p>
     {/if}
     {#if rows.length}
-      <ul class="results">
+      <ul class="results" bind:this={resultsList}>
         {#each rows as row (key(row))}
           {@const primary = MAY_DO_PRIMARY[row.status]}
           {@const play = passagePlayLabel(row.reference)}
           {@const date = row.day && calendarDayLabel(row.day)}
           <li data-status={row.status}>
             <header class="action-heading">
-              <h3>{row.title}</h3>
+              <h3>
+                {#if choosingExport}
+                  <label class="export-option">
+                    <input type="checkbox" aria-label={`Include ${row.title} from ${row.recordingTitle} in export`}
+                      checked={exportSelection.has(key(row))} disabled={!exportSelection.has(key(row)) && exportSelection.size >= MAX_MAY_DO_HANDOFF_ITEMS}
+                      on:change={event => chooseForExport(row, event.currentTarget.checked)}/>
+                    {row.title}
+                  </label>
+                {:else}{row.title}{/if}
+              </h3>
               <span class="dw-chip">{labels[row.status]}</span>
             </header>
             <p class="dw-muted recording">{row.recordingTitle} · {date || 'Recording date unknown'}</p>
@@ -255,6 +329,10 @@
       </div>
     {/if}
   </div>
+  {#if exportItems}
+    <MayDoHandoffDialog items={exportItems} {labels} {connected} on:remove={event => removeFromExport(event.detail)}
+      on:close={event => returnToExport(event.detail)} on:download={event => finishExport(event.detail)}/>
+  {/if}
 </section>
 
 <style>
@@ -278,5 +356,9 @@
   .actions + .actions, .status-notice, .paging { margin-top: 6px; }
   summary { cursor: pointer; }
   .status-menu select { margin-top: 4px; }
+  .export-toolbar { position: sticky; top: 0; z-index: 1; margin-bottom: 10px; padding: 8px; border: 1px solid var(--dw-border); border-radius: 8px; background: var(--dw-surface); }
+  .export-toolbar p { margin: 0 auto 0 0; }
+  .export-option { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .export-option input { margin: 0; accent-color: var(--dw-accent); }
   @media (max-width: 959px), (pointer: coarse) { button, summary { min-height: 44px; } summary { align-content: center; } }
 </style>
