@@ -7,6 +7,7 @@
   import AudioImprovementDialog from './AudioImprovementDialog.svelte';
   import CleanupPreviewDialog from './CleanupPreviewDialog.svelte';
   import RecordingChapters from './RecordingChapters.svelte';
+  import RelatedRecordings from './RelatedRecordings.svelte';
   import { audioReviews } from '../audioReviewState.js';
   export let connected = false, saveMayDoStatus, extractMayDos;
   import { stageCopy } from '../activityState.js';
@@ -661,21 +662,25 @@
         {#if fullText || detailTab === 'chapters'}
           <button class="dw-with-icon" class:is-on={detailTab === 'chapters'} aria-pressed={detailTab === 'chapters'} on:click={() => chooseTab('chapters')}><AppIcon name="list" size={16}/>Chapters</button>
         {/if}
+        {#if variant === 'detail'}<button class="dw-with-icon" class:is-on={detailTab === 'related'} aria-pressed={detailTab === 'related'} data-related-tab on:click={() => chooseTab('related')}><AppIcon name="link" size={16}/>Related</button>{/if}
         <button class="dw-with-icon" class:is-on={detailTab === 'maydos'} aria-pressed={detailTab === 'maydos'} data-maydos-tab on:click={() => chooseTab('maydos')} title="Count of Suggested and Selected actions; all saved actions are available here"><AppIcon name="maydos" size={16}/>MayDos <span>{activeMayDoCount(transcription.transcriptionJson)} / {mayDoCounts(transcription.transcriptionJson).mayDoTotalCount}</span>{#if transcription.transcriptionJson?.mayDoError} !{/if}</button>
         <button class="dw-with-icon" class:is-on={detailTab === 'tags'} aria-pressed={detailTab === 'tags'} on:click={() => chooseTab('tags')}><AppIcon name="tags" size={16}/>Tags <span>{tags.length}</span></button>
       </div>
 
       <div class="reader-commands">
         {#if detailTab === 'transcript'}<div class="dw-segmented" role="group" aria-label="Transcript view"><button disabled={!cleaned && (busy || cleanupRunning || !transcription.transcriptionJson?.text?.trim())} aria-pressed={!original} class:is-on={!original} title={cleaned ? 'Read with punctuation and filler-only pauses removed' : 'Create punctuated paragraphs from this transcript; no retranscription needed'} on:click={() => cleaned ? dispatch('raw', { jsonFile: transcription.jsonFile, show: false }) : createReadable()}>{cleaned ? 'Readable' : cleanupRunning ? 'Creating readable…' : 'Create readable'}</button><button aria-pressed={original} class:is-on={original} on:click={() => dispatch('raw', { jsonFile: transcription.jsonFile, show: true })}>Original</button></div>{/if}
-        <button class="dw-text-btn dw-with-icon" aria-label="Copy full transcript" disabled={!fullText} on:click={copyFull}><AppIcon name="copy" size={16}/>Copy transcript</button>
-        <button bind:this={findButton} class="dw-text-btn dw-with-icon" on:click={openFind}><AppIcon name="search" size={16}/>Find in entry</button>
-        {#if askEnabled && fullText}
-          <button class="dw-text-btn dw-with-icon" data-recording-ask on:click={event => dispatch('ask', { trigger: event.currentTarget })}><AppIcon name="sparkles" size={16}/>Ask this recording</button>
+        {#if detailTab !== 'related'}
+          <button class="dw-text-btn dw-with-icon" aria-label="Copy full transcript" disabled={!fullText} on:click={copyFull}><AppIcon name="copy" size={16}/>Copy transcript</button>
+          <button bind:this={findButton} class="dw-text-btn dw-with-icon" on:click={openFind}><AppIcon name="search" size={16}/>Find in entry</button>
+          {#if askEnabled && fullText}
+            <button class="dw-text-btn dw-with-icon" data-recording-ask on:click={event => dispatch('ask', { trigger: event.currentTarget })}><AppIcon name="sparkles" size={16}/>Ask this recording</button>
+          {/if}
         {/if}
         <details bind:open={moreOpen} on:toggle={fitMore} class="more"><summary class="dw-with-icon" bind:this={moreButton}><AppIcon name="more"/>More</summary><div class="more-menu" bind:this={morePanel} aria-label="Entry actions">
           <div class="menu-group">
             {#if detailTab === 'transcript'}<button class="menu-action" disabled={!passages.length} on:click={beginPassageSelection}><AppIcon name="select"/><span>Select passages</span></button>{/if}
             <button class="menu-action" on:click={beginTitleEdit}><AppIcon name="rename"/><span>Rename display title</span></button>
+            {#if variant === 'detail'}<button class="menu-action" disabled={busy || !connected} on:click={() => { closeActions(); dispatch('addtothread', { file: transcription.jsonFile, title: presentation.title }); }}><AppIcon name="link"/><span>Add recording to thread…</span></button>{/if}
             <a class="menu-action" href={audioDownloadUrl(transcription.jsonFile)}><AppIcon name="download"/><span>Download audio</span></a>
             <a class="menu-action" href={sidecarDownloadUrl(transcription.jsonFile)}><AppIcon name="json"/><span>Export entry JSON</span></a>
           </div>
@@ -717,7 +722,7 @@
       </div>{/if}
       {#if selectionFallback && detailTab === 'transcript'}<label class="selection-fallback">Selected passage text<textarea readonly rows="4" value={selectionFallback} on:focus={event => event.currentTarget.select()}></textarea></label>{/if}
       {#if titleEditing}<form class="title-editor" on:submit|preventDefault={renameTitle}><label>Display title<input class="dw-input" maxlength="160" bind:this={titleInput} bind:value={titleDraft} placeholder={presentation.title} /></label><button class="dw-btn-secondary dw-btn-compact" disabled={titleSaving}>Save title</button><button type="button" class="dw-text-btn" on:click={() => titleEditing = false}>Cancel</button><p class="dw-muted">Leave blank to use the filename title. Files keep their names.</p>{#if titleError}<p class="dw-error" role="alert">{titleError}</p>{/if}</form>{/if}
-      {#if findOpen}<div class="find-bar"><label>Find in entry<input class="dw-input" bind:this={findInput} bind:value={findQuery} on:input={() => matchCursor = -1} on:keydown={event => { if (event.key === 'Enter') stepMatch(event.shiftKey ? -1 : 1); if (event.key === 'Escape') { findOpen = false; findButton?.focus(); } }} /></label><span role="status">{findMatches.length ? (matchCursor < 0 ? `${findMatches.length} matches` : `${matchCursor + 1} of ${findMatches.length} matches`) : '0 matches'}</span><button disabled={!findMatches.length} on:click={() => stepMatch(-1)}>Previous match</button><button disabled={!findMatches.length} on:click={() => stepMatch(1)}>Next match</button><button on:click={() => { findOpen = false; findButton?.focus(); }}>Close find</button></div>{/if}
+      {#if findOpen && detailTab !== 'related'}<div class="find-bar"><label>Find in entry<input class="dw-input" bind:this={findInput} bind:value={findQuery} on:input={() => matchCursor = -1} on:keydown={event => { if (event.key === 'Enter') stepMatch(event.shiftKey ? -1 : 1); if (event.key === 'Escape') { findOpen = false; findButton?.focus(); } }} /></label><span role="status">{findMatches.length ? (matchCursor < 0 ? `${findMatches.length} matches` : `${matchCursor + 1} of ${findMatches.length} matches`) : '0 matches'}</span><button disabled={!findMatches.length} on:click={() => stepMatch(-1)}>Previous match</button><button disabled={!findMatches.length} on:click={() => stepMatch(1)}>Next match</button><button on:click={() => { findOpen = false; findButton?.focus(); }}>Close find</button></div>{/if}
       </div>
 
       {#if detailTab === 'transcript'}<TranscriptionQuality quality={transcription.transcriptionJson?.transcriptionQuality} segments={transcription.transcriptionJson?.segments || []} audio={audioElement} improve={openAudioReview} on:listen={() => { followAudio = false; pendingSeek = null; audioRestored = true; }}/>{/if}
@@ -728,6 +733,8 @@
         <RecordingChapters file={transcription.jsonFile} {connected} passageContext={transcription.passageContext}
           on:passage={event => dispatch('chapterpassage', event.detail)} on:configure={() => dispatch('configurecleanup')}/>
       {/key}
+      {:else if detailTab === 'related'}
+        <RelatedRecordings file={transcription.jsonFile} {connected} on:source on:addtothread />
       {:else if detailTab === 'tags'}
   {#if tags.length}
     <div class="note-tags">

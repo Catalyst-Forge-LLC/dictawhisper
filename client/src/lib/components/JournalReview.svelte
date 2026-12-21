@@ -303,6 +303,7 @@
                 <div class="actions">
                   <button type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon" aria-label={`Open saved moment ${label}`} disabled={!connected} on:click={event => openMoment(event, moment)}><AppIcon name="bookmark" size={15}/>Open moment</button>
                   {#if listen}<button type="button" class="dw-text-btn dw-with-icon" aria-label={`${listen}, ${label}`} disabled={!connected} on:click={event => openMoment(event, moment, true)}><AppIcon name="play" size={15}/>{listen}</button>{/if}
+                  <button type="button" class="dw-text-btn dw-with-icon" disabled={!connected} on:click={() => dispatch('addtothread', moment)}><AppIcon name="link" size={15}/>Add to thread</button>
                 </div>
               </li>
             {/each}

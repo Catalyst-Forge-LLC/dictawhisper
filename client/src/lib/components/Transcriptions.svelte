@@ -19,6 +19,8 @@
   import EntryReader from './EntryReader.svelte';
   import JournalAsk from './JournalAsk.svelte';
   import JournalReview from './JournalReview.svelte';
+  import JournalThreads from './JournalThreads.svelte';
+  import ThreadPicker from './ThreadPicker.svelte';
   import SavedMoments from './SavedMoments.svelte';
   import FollowUpSource from './FollowUpSource.svelte';
   import { entryPresentation } from '../entryPresentation.js';
@@ -105,13 +107,20 @@
   let selectedMoment = null;
   let askSession = null;
   let askPanel;
-  let askVisible = false;
   let askSequence = 0;
   let reviewSession = null;
   let reviewPanel;
-  let reviewVisible = false;
   let reviewSourceFile = '';
   let reviewShortcut;
+  let overlay = '';
+  let threadSession = null;
+  let threadsPanel;
+  let threadShortcut;
+  let threadId = '';
+  let threadsVersion = 0;
+  let threadTarget = null;
+  let threadSourceFile = '';
+  let relatedSource = null;
   let savedMoments;
   let momentsOpen = false;
   let moments = [];
@@ -297,7 +306,7 @@
     return data.moment;
   }
 
-  async function openSavedMoment({ moment, play }, fromReview = false) {
+  async function openSavedMoment({ moment, play }, origin = 'library') {
     const navigation = ++navigationRequest;
     const key = momentKey(moment);
     momentBusy = key;
@@ -313,12 +322,13 @@
       const audioOnly = !current.reference && !current.audioStale && Number.isFinite(current.start)
         ? { start: current.start, end: current.end, timing: current.timing, audioRevision: current.audioRevision }
         : null;
-      if (fromReview) reviewSourceFile = current.file;
+      if (origin !== 'library') markSource(origin, current.file);
       await openEntry({ file: current.file, reference: current.reference, audioOnly,
-        play, moment: current, momentOrigin: fromReview ? null : { key, play } }, { focus: true });
+        play, moment: current, momentOrigin: origin === 'library' ? { key, play } : null }, { focus: true });
     } catch (error) {
       if (navigation !== navigationRequest) return;
-      if (fromReview) reviewPanel?.showMomentError(error.message);
+      if (origin === 'review') reviewPanel?.showMomentError(error.message);
+      else if (origin === 'thread') threadsPanel?.showMomentError(error.message);
       else momentsError = error.message;
     } finally {
       if (momentBusy === key) momentBusy = '';
@@ -408,7 +418,7 @@
   }
 
   function saveReader(pause = false) {
-    if (!selectedFile || restoringReader || askVisible || reviewVisible) return;
+    if (!selectedFile || restoringReader || overlay) return;
     const mountedFile = detailScroll?.querySelector('[data-entry-key]')?.dataset.entryKey;
     const audio = mountedFile === selectedFile ? detailScroll?.querySelector('audio') : null;
     const current = { ...readerState, scroll: mountedFile === selectedFile ? detailScroll.scrollTop : readerState.scroll,
@@ -656,6 +666,10 @@
     (requestBusy || browseBusy || !indexReady ? 'Updating entries…' : committedKey !== searchKey ? 'Could not update entries · previous results shown' : entryPage ? (entryPage.countKind === 'ranked' ? visibleItems.length + ' shown from ' + entryPage.total + ' ranked results · maximum ' + entryPage.candidateLimit : visibleItems.length + ' of ' + entryPage.total + ' entries') : 'Loading entries…');
 
   $: canAskResults = Boolean(connected && searching && !requestBusy && !browseBusy && committedKey === searchKey && visibleItems.length && pageParams);
+  $: backTo = threadSession && threadSourceFile === selectedFile ? 'thread'
+    : relatedSource?.to === selectedFile ? 'related'
+    : reviewSession && reviewSourceFile === selectedFile ? 'review'
+    : askSession ? 'answer' : '';
 
   $: selectedActivity = activityItems.find(item=>item.jsonFile===selectedFile) || (pendingItem?.jsonFile===selectedFile ? pendingItem : null);
   $: if(indexReady && entryIntent && entryIntent.intentId!==handledIntent){handledIntent=entryIntent.intentId;void openEntry({file:entryIntent.jsonFile,tab:entryIntent.tab},{focus:true});}
@@ -666,12 +680,16 @@
     filterYear = date.year; filterMonth = date.month; since = date.since; until = date.until;
   }
 
-  async function showAsk() {
+  function activateOverlay(name) {
     saveReader(true);
     saveListAnchor();
     detailScroll?.querySelector('audio')?.pause();
-    reviewVisible = false;
-    askVisible = true;
+    if (name !== 'ask' && window.innerWidth < 1200) navigationOpen = false;
+    overlay = name;
+  }
+
+  async function showAsk() {
+    activateOverlay('ask');
     await tick();
     askPanel?.focusPanel();
   }
@@ -733,7 +751,7 @@
     const returnToList = sessionToClose.scope.kind === 'results' && selectedFile && selectedFile !== sessionToClose.originFile;
     const closeReader = returnToList ? closeDetail() : null;
     askSession = null;
-    askVisible = false;
+    overlay = '';
     await closeReader;
     await tick();
     const target = sessionToClose.trigger?.getClientRects().length ? sessionToClose.trigger
@@ -742,16 +760,12 @@
   }
 
   async function openAskSource({ detail: { source, play } }) {
+    markSource('answer', source.file);
     await openEntry({ file: source.file, reference: source.reference, play }, { focus: true });
   }
 
   async function showReview() {
-    saveReader(true);
-    saveListAnchor();
-    detailScroll?.querySelector('audio')?.pause();
-    if (window.innerWidth < 1200) navigationOpen = false;
-    askVisible = false;
-    reviewVisible = true;
+    activateOverlay('review');
     await tick();
     reviewPanel?.focusPanel();
   }
@@ -768,21 +782,88 @@
     if (!closed) return;
     navigationRequest += 1;
     reviewSession = null;
-    reviewVisible = false;
+    overlay = '';
     reviewSourceFile = '';
-    if (selectedFile !== closed.originFile) {
-      if (closed.originFile) await openEntry({ file: closed.originFile, tab: session.reader(closed.originFile).tab }, { focus: true });
-      else if (selectedFile) await closeDetail();
-    }
+    await restoreOverlayOrigin(closed);
     await tick();
     const trigger = closed.trigger?.getClientRects().length ? closed.trigger : null;
     (trigger || (selectedFile && compactMedia?.matches ? detailHeading : reviewShortcut || searchInput))?.focus({ preventScroll: true });
   }
 
   function openReviewSource({ detail: { source, play } }) {
-    reviewSourceFile = source.file;
+    markSource('review', source.file);
     void openEntry({ file: source.file, reference: source.reference, play }, { focus: true });
   }
+
+  async function restoreOverlayOrigin(closed) {
+    if (selectedFile === closed.originFile) return;
+    if (closed.originFile) await openEntry({ file: closed.originFile, tab: session.reader(closed.originFile).tab }, { focus: true });
+    else if (selectedFile) await closeDetail();
+  }
+
+  function markSource(origin, file) {
+    reviewSourceFile = origin === 'review' ? file : '';
+    threadSourceFile = origin === 'thread' ? file : '';
+    relatedSource = origin === 'related' ? { from: selectedFile, to: file } : null;
+  }
+
+  function openRelatedSource({ detail: { source, play } }) {
+    markSource('related', source.file);
+    void openEntry({ file: source.file, reference: source.reference, tab: 'transcript', play }, { focus: true });
+  }
+
+  async function backToRelated() {
+    const file = relatedSource?.from;
+    if (!file) return;
+    relatedSource = null;
+    await openEntry({ file, tab: 'related' }, { focus: true });
+    detailScroll?.querySelector('[data-related-tab]')?.focus({ preventScroll: true });
+  }
+
+  function addRecordingToThread(event) { threadTarget = event.detail; }
+
+  function addMomentToThread({ detail: moment }) {
+    threadTarget = { entryId: moment.entryId, momentId: moment.id, title: moment.label || moment.title };
+  }
+
+  async function showThreads() {
+    activateOverlay('threads');
+    await tick();
+    threadsPanel?.focusPanel();
+  }
+
+  function openThreads(event) {
+    if (!threadSession) threadSession = {
+      originFile: selectedFile, priorOverlay: overlay, trigger: event.currentTarget,
+    };
+    if (event.detail?.threadId) {
+      threadId = { id: event.detail.threadId };
+      threadsVersion += 1;
+    }
+    void showThreads();
+  }
+
+  async function closeThreads() {
+    const closed = threadSession;
+    if (!closed) return;
+    navigationRequest += 1;
+    threadSession = null;
+    overlay = '';
+    threadSourceFile = '';
+    await restoreOverlayOrigin(closed);
+    if (closed.priorOverlay === 'review' && reviewSession) return showReview();
+    await tick();
+    const trigger = closed.trigger?.getClientRects?.().length ? closed.trigger : null;
+    const shortcut = threadShortcut?.getClientRects().length ? threadShortcut : null;
+    (trigger || shortcut || (selectedFile ? detailHeading : searchInput))?.focus({ preventScroll: true });
+  }
+
+  function openThreadSource({ detail: { source, play } }) {
+    markSource('thread', source.file);
+    void openEntry({ file: source.file, reference: source.reference, tab: 'transcript', play }, { focus: true });
+  }
+
+  const returnActions = { thread: showThreads, review: showReview, answer: showAsk, related: backToRelated };
 
   async function reviewAskTranscript() {
     const file = askSession?.scope.file;
@@ -817,6 +898,7 @@
   function chooseLibrary(view) {
     navigationRequest += 1;
     saveListAnchor(); saveReader(); writeInboxUrl();
+    if (overlay === 'threads') overlay = '';
     assignFilters(clearOptionalFilters({ ...inboxState(), view, q: '', sort: '', mode: '' }));
     browseSort = ''; wasSearching = false; if (window.innerWidth < 1200) navigationOpen = false;
     writeInboxUrl('push');
@@ -853,9 +935,8 @@
     focus = !keepFocus && (focus || Boolean(intent.keyboard) || Boolean(compactMedia?.matches));
     if (!jsonFile) return;
     if (selectedFile === jsonFile && !detailError && !jump && !intent.moment) {
-      if (askVisible || reviewVisible) {
-        askVisible = false;
-        reviewVisible = false;
+      if (overlay) {
+        overlay = '';
         await tick();
         detailHeading?.focus({ preventScroll: true });
       }
@@ -865,8 +946,7 @@
     if (kind !== 'none') navigationRequest += 1;
     const anchor = saveListAnchor(jsonFile);
     saveReader(true);
-    askVisible = false;
-    reviewVisible = false;
+    overlay = '';
     if (kind !== 'none') writeInboxUrl();
     const request = ++detailRequest;
     selectedFile = jsonFile;
@@ -1158,8 +1238,7 @@
   async function onPopState() {
     const navigation = ++navigationRequest;
     saveListAnchor(); saveReader(true);
-    askVisible = false;
-    reviewVisible = false;
+    overlay = '';
     clearTimeout(searchTimer);
     historyReplay = true;
     const previousFile = selectedFile;
@@ -1187,6 +1266,8 @@
     if (navigation !== navigationRequest) return;
     if (reviewSession && previousFile === reviewSourceFile && (parsed.file || '') === reviewSession.originFile) {
       await showReview();
+    } else if (threadSession && previousFile === threadSourceFile && (parsed.file || '') === threadSession.originFile) {
+      await showThreads();
     } else if (!parsed.file) await restoreCardFocus(returnFocusFile, previousPlay, previousMoment);
   }
 
@@ -1230,6 +1311,7 @@
   });
 </script>
 <OrganizationDialog bind:file={organizationFile} initialMode={organizationMode} {connected} on:applied={event=>appliedOrganization(event.detail)} />
+<ThreadPicker bind:target={threadTarget} {connected} on:saved={() => threadsVersion += 1} on:openthread={openThreads} />
 {#if tagUndo}<div class="trash-undo tag-undo" role="status">Tags saved. <button class="dw-btn-secondary" disabled={!connected||tagBusy} on:click={undoTags}>{tagBusy?'Restoring tags…':'Undo tag change'}</button></div>{/if}
 {#if trashUndo}<div class="trash-undo" role="status">Entry moved to Trash. <button class="dw-btn-secondary" disabled={!connected||trashBusy} on:click={undoTrash}>{trashBusy?'Restoring…':'Undo'}</button><button class="dw-text-btn" on:click={()=>{trashUndo=null;dispatch('opentrash');}}>Open Trash</button></div>{/if}
 
@@ -1244,12 +1326,13 @@
         <button class:is-active={libraryView === 'starred'} aria-current={libraryView === 'starred' ? 'page' : undefined} on:click={() => chooseLibrary('starred')}><AppIcon name="star"/><span class="nav-label">Starred</span><span class="nav-count">{journalMeta?.starred || 0}</span></button>
         <button class:is-active={libraryView === 'maydos'} aria-current={libraryView === 'maydos' ? 'page' : undefined} on:click={() => chooseLibrary('maydos')}><AppIcon name="maydos"/><span class="nav-label">MayDos</span></button>
         <button class:is-active={libraryView === 'attention'} aria-current={libraryView === 'attention' ? 'page' : undefined} on:click={() => chooseLibrary('attention')}><AppIcon name="attention"/><span class="nav-label">Needs attention</span></button>
+        <button class:is-active={overlay === 'threads'} aria-expanded={overlay === 'threads'} bind:this={threadShortcut} on:click={openThreads}><AppIcon name="link"/><span class="nav-label">Threads</span></button>
       </nav>
       <SavedMoments bind:this={savedMoments} bind:open={momentsOpen} items={moments} {connected}
         loading={momentsLoading} hasMore={Boolean(momentCursor)} busy={momentBusy} error={momentsError} message={momentsMessage}
         on:load={() => loadMoments()} on:more={() => loadMoments(true)}
         on:openmoment={event => openSavedMoment(event.detail)} on:remove={event => removeSavedMoment(event.detail)}
-        on:followup={event => recordFollowUp(event.detail)} />
+        on:followup={event => recordFollowUp(event.detail)} on:addtothread={addMomentToThread} />
         {#if tagCloud.length}
     <details class="tags-card">
       <summary><span class="dw-with-icon"><AppIcon name="tags" size={16}/>Tags</span></summary>
@@ -1300,15 +1383,15 @@
     </details>
   {/if}
       <p class="dw-eyebrow date-heading">Dates</p>
-      <button type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon review-date-action" aria-expanded={reviewVisible} on:click={openReview}><AppIcon name="date" size={16}/>Review this week</button>
+      <button type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon review-date-action" aria-expanded={overlay === 'review'} on:click={openReview}><AppIcon name="date" size={16}/>Review this week</button>
       <DateNavigation years={yearCounts} year={filterYear} month={filterMonth} {since} {until} on:select={event => jumpDate(event.detail)} />
 
 
 
     </div>
   </LibraryRail>
-  <div class="entry-workspace" class:with-detail={selectedFile || askVisible || reviewVisible}>
-    <EntryListPane loading={requestBusy || moreBusy} hiddenOnMobile={Boolean(selectedFile || askVisible || reviewVisible)} bind:scrollElement={entryScroll} on:scroll={() => saveListAnchor()}>
+  <div class="entry-workspace" class:with-detail={selectedFile || overlay}>
+    <EntryListPane loading={requestBusy || moreBusy} hiddenOnMobile={Boolean(selectedFile || overlay)} bind:scrollElement={entryScroll} on:scroll={() => saveListAnchor()}>
     <div slot="search" class="dw-card search-card">
       <div class="search">
         <span class="search-symbol"><AppIcon name="search" size={18}/></span>
@@ -1320,9 +1403,9 @@
         <button class="dw-chip" class:is-active={scope.mayDos === 'any' || activeStatuses.length > 0} aria-pressed={scope.mayDos === 'any' || activeStatuses.length > 0} disabled={libraryView === 'maydos'} title={libraryView === 'maydos' ? 'MayDos view includes entries with actions' : 'Filter entries with any saved MayDos'} on:click={() => { mayDoFilter = mayDoFilter ? '' : 'any'; mayDoStatuses = []; }}><AppIcon name="maydos" size={14}/>MayDos</button>
         <button class="dw-chip" class:is-active={scope.starred} aria-pressed={scope.starred} disabled={libraryView === 'starred'} title={libraryView === 'starred' ? 'Starred view includes starred entries' : 'Filter starred entries'} on:click={() => (starredOnly = !starredOnly)}><AppIcon name="star" size={14}/>Starred</button>
         <button class="dw-btn-secondary dw-btn-compact" class:filters-active={Boolean(optionalFilters)} aria-expanded={filtersOpen} bind:this={filterButton} aria-controls="note-filters" on:click={() => (filtersOpen = !filtersOpen)}><AppIcon name="filter" size={16}/>Filters</button>
-        {#if !navigationOpen}<button type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon review-date-action" bind:this={reviewShortcut} aria-expanded={reviewVisible} on:click={openReview}><AppIcon name="date" size={16}/>Review this week</button>{/if}
+        {#if !navigationOpen}<button type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon review-date-action" bind:this={reviewShortcut} aria-expanded={overlay === 'review'} on:click={openReview}><AppIcon name="date" size={16}/>Review this week</button>{/if}
         {#if canAskResults}<button class="dw-btn-secondary dw-btn-compact dw-with-icon" on:click={askResults}><AppIcon name="sparkles" size={16}/>Ask these results</button>{/if}
-        {#if askSession && !askVisible && !selectedFile}<button class="dw-text-btn dw-with-icon" on:click={showAsk}><AppIcon name="sparkles" size={16}/>Back to answer</button>{/if}
+        {#if askSession && !overlay && !selectedFile}<button class="dw-text-btn dw-with-icon" on:click={showAsk}><AppIcon name="sparkles" size={16}/>Back to answer</button>{/if}
         <label class="sort-label">Sort
           <select class="dw-input dw-select" value={effectiveSort(searchKey)} on:change={event => setSort(event.target.value)}>
             <option value="recent">Newest first</option><option value="oldest">Oldest first</option>
@@ -1433,7 +1516,7 @@
     </div>
     </EntryListPane>
       {#if selectedFile}
-        <EntryReader title={entryPresentation(selectedNote || { jsonFile: selectedFile }).title} dateLabel={entryPresentation(selectedNote || { jsonFile: selectedFile }).dateLabel} starred={Boolean(selectedNote?.transcriptionJson?.starred)} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} previousDisabled={requestBusy || committedKey !== searchKey || !adjacentEntry(visibleItems, selectedFile, -1)} nextDisabled={requestBusy || committedKey !== searchKey || (!adjacentEntry(visibleItems, selectedFile, 1) && (!entryPage?.hasMore || cursorExpired || !visibleItems.some(note => note.jsonFile === selectedFile)))} panelHidden={askVisible || reviewVisible} hasAnswer={Boolean(askSession)} hasReview={Boolean(reviewSession && reviewSourceFile === selectedFile)} bind:heading={detailHeading} bind:scrollElement={detailScroll} on:scroll={() => saveReader()} on:previous={() => stepEntry(-1)} on:next={() => stepEntry(1)} on:close={closeDetail} on:answer={showAsk} on:review={showReview} on:star={() => starNote(selectedFile, !selectedNote?.transcriptionJson?.starred)}>
+        <EntryReader title={entryPresentation(selectedNote || { jsonFile: selectedFile }).title} dateLabel={entryPresentation(selectedNote || { jsonFile: selectedFile }).dateLabel} starred={Boolean(selectedNote?.transcriptionJson?.starred)} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} previousDisabled={requestBusy || committedKey !== searchKey || !adjacentEntry(visibleItems, selectedFile, -1)} nextDisabled={requestBusy || committedKey !== searchKey || (!adjacentEntry(visibleItems, selectedFile, 1) && (!entryPage?.hasMore || cursorExpired || !visibleItems.some(note => note.jsonFile === selectedFile)))} panelHidden={Boolean(overlay)} {backTo} bind:heading={detailHeading} bind:scrollElement={detailScroll} on:scroll={() => saveReader()} on:previous={() => stepEntry(-1)} on:next={() => stepEntry(1)} on:close={closeDetail} on:backto={event => returnActions[event.detail]?.()} on:star={() => starNote(selectedFile, !selectedNote?.transcriptionJson?.starred)}>
             {#if cursorExpired}<p class="outside-results" role="status">Results changed or expired. <button class="dw-text-btn" disabled={requestBusy} on:click={refreshResults}>Refresh results</button></p>
             {:else if moreError}<p class="dw-error" role="alert">{moreError} <button class="dw-text-btn" on:click={loadMore}>Retry loading more</button></p>{/if}
             {#if outsideResults}<p class="outside-results" role="status">This entry is outside the current results. <button class="dw-text-btn" on:click={closeDetail}>Close entry</button></p>{/if}
@@ -1448,13 +1531,18 @@
                 <FollowUpSource {link} {connected} on:source={event => openEntry(event.detail, { focus: true })} />
               {/key}{/if}
               {#if !selectedNote.transcriptionJson?._pending}
-                <button class="follow-up-entry dw-text-btn dw-with-icon" disabled={!connected} on:click={() => recordFollowUp(selectedMoment)}><AppIcon name="mic" size={16}/>Record follow-up</button>
+                <div class="entry-links">
+                  <button class="follow-up-entry dw-text-btn dw-with-icon" disabled={!connected} on:click={() => recordFollowUp(selectedMoment)}><AppIcon name="mic" size={16}/>Record follow-up</button>
+                  {#if selectedMoment}<button class="follow-up-entry dw-text-btn dw-with-icon" disabled={!connected} on:click={() => addMomentToThread({ detail: selectedMoment })}><AppIcon name="link" size={16}/>Add moment to thread</button>{/if}
+                </div>
               {/if}
               {#if selectedNote.transcriptionJson?._pending && selectedActivity}<PendingEntry item={selectedActivity} savedTime={readerState.time} on:time={event=>onAudioTime(selectedNote,event.detail)} />
               {:else}{#key selectedFile}
                 <NoteCard transcription={selectedNote} variant="detail" activityItem={selectedActivity} expanded={true} selected={true} query={searchQuery} {selectedTags} showRaw={Boolean(showRaw[selectedFile])} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} detailTab={readerState.tab} savedTime={readerState.time} on:tab={onReaderTab} saveDisplayTitle={saveTitle} {landCue} {passageRequest} {saveMoment} {connected} saveMayDoStatus={setMayDoStatus} extractMayDos={extractNoteMayDos} on:configurecleanup={() => dispatch('configurecleanup')} askEnabled={connected} on:ask={askRecording}
                               on:toggle={(event) => openEntry(event.detail)}
             on:chapterpassage={event => openEntry(event.detail, { focus: true })}
+            on:source={openRelatedSource}
+            on:addtothread={addRecordingToThread}
             on:star={(event) => starNote(event.detail.jsonFile, event.detail.starred)}
             on:tag={(event) => toggleTag(event.detail)}
             on:savetags={(event) => saveTags(event.detail.jsonFile, event.detail.tags)}
@@ -1481,15 +1569,19 @@
       {#if askSession}
         {#key askSession.id}
           <JournalAsk bind:this={askPanel} scope={askSession.scope} title={askSession.title} scopeDetails={askSession.scopeDetails}
-            hidden={!askVisible} {connected} canWiden={Boolean(askSession.dateScoped && askSession.key === searchKey)}
+            hidden={overlay !== 'ask'} {connected} canWiden={Boolean(askSession.dateScoped && askSession.key === searchKey)}
             on:close={closeAsk} on:source={openAskSource} on:review={reviewAskTranscript} on:widen={widenAnswerSearch} on:settings={() => dispatch('configurecleanup')}
           />
         {/key}
       {/if}
       {#if reviewSession}
-        <JournalReview bind:this={reviewPanel} range={reviewSession.range} hidden={!reviewVisible} {connected}
-          on:close={closeReview} on:source={openReviewSource} on:moment={event => openSavedMoment(event.detail, true)}
+        <JournalReview bind:this={reviewPanel} range={reviewSession.range} hidden={overlay !== 'review'} {connected}
+          on:close={closeReview} on:source={openReviewSource} on:moment={event => openSavedMoment(event.detail, 'review')} on:addtothread={addMomentToThread}
           on:settings={() => dispatch('configurecleanup')} />
+      {/if}
+      {#if threadSession}
+        <JournalThreads bind:this={threadsPanel} hidden={overlay !== 'threads'} {connected} {threadId} {threadsVersion}
+          on:close={closeThreads} on:source={openThreadSource} on:moment={event => openSavedMoment(event.detail, 'thread')} />
       {/if}
   </div>
 </section>
@@ -1498,6 +1590,7 @@
   .trash-undo { position: fixed; z-index: 90; bottom: 16px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 14px; color: var(--dw-text); background:var(--dw-surface); border: 1px solid var(--dw-border); border-radius: 12px; box-shadow: 0 6px 24px #0008; }
   .tag-undo { bottom: 100px; }
   .follow-up-entry { margin: 0 0 4px; }
+  .entry-links { display: flex; flex-wrap: wrap; gap: 4px 10px; }
   @media (max-width: 959px), (pointer: coarse) { .follow-up-entry { min-height: 44px; } }
   .trash-undo button { min-height: 44px; }
 

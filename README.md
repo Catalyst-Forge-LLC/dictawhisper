@@ -84,6 +84,10 @@ Open **Chapters** in a longer recording and select **Generate chapters**. DictaW
 
 Choose **Record follow-up** from an entry or a saved moment. Review the source and optionally add a subject before starting the microphone. The subject appears in Activity while the new recording waits for transcription. Its link opens the earlier recording or saved moment and works with the model offline.
 
+Open **Related** in a recording to see existing follow-ups and recordings that share distinctive phrases in Original. Each suggestion gives a reason and a passage you can open or play when audio is available. Dismiss a suggestion to hide it from that recording, or use **Undo**. Related works with the model offline.
+
+Use **Add to thread** from a related suggestion or saved moment, or **More → Add recording to thread…** from the reader. Find the resulting timeline under **Threads** in the library. Recordings and moments keep their own links, and known recording dates determine the order. Remove items from a thread or delete the thread while keeping the underlying recordings and moments. Thread links live in `.dictawhisper/threads.json` beside the journal index.
+
 After stopping a recording, **Resume draft** opens it again at the same address in the same browser profile, including after a reload. Play it, save it, or discard it. The draft retains its follow-up link and its upload identity, so a retry can find an upload the server already accepted. A new browser recording keeps the date and time it started, including when you save it later. If the browser cannot retain the draft, use **Download recording** while the audio is still open in the tab.
 
 Use **Settings → My Words** to save preferred spellings and optional aliases. In the reader, highlight a name and choose **More → Remember this spelling**, or select one passage and choose **Remember this spelling**. Review and save the pair. Word search looks for either spelling as a whole phrase and shows the original wording. Preferred spellings guide future Whisper transcriptions as hints. Existing transcripts stay as recorded.

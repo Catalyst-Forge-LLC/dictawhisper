@@ -24,7 +24,7 @@
     return () => wide.removeEventListener('change', resize);
   });
   function keyboard(event) {
-    if (!open || window.innerWidth >= 1200) return;
+    if (!open || window.innerWidth >= 1200 || document.querySelector('dialog[open]')) return;
     if (event.key === 'Escape') { event.preventDefault(); close(); }
     if (event.key !== 'Tab') return;
     const nodes = [...panel.querySelectorAll('button, input, select, a[href]')].filter(node => !node.disabled && node.getClientRects().length);

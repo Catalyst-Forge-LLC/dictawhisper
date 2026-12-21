@@ -32,9 +32,10 @@ const cleanupPreviewFixture = process.env.DICTA_FIXTURE_CLEANUP_PREVIEW === '1';
 const continuityFixture = process.env.DICTA_FIXTURE_CONTINUITY === '1';
 const personalFixture = process.env.DICTA_FIXTURE_PERSONAL === '1';
 const reviewFixture = process.env.DICTA_FIXTURE_REVIEW === '1';
+const threadFixture = process.env.DICTA_FIXTURE_THREADS === '1';
 const meaningFixture = answerFixture || cleanupPreviewFixture || continuityFixture || reviewFixture || process.env.DICTA_FIXTURE_MEANING === '1';
-const smallFixture = meaningFixture || personalFixture;
-const momentFixture = meaningFixture || process.env.DICTA_FIXTURE_MOMENTS === '1';
+const smallFixture = meaningFixture || personalFixture || threadFixture;
+const momentFixture = meaningFixture || threadFixture || process.env.DICTA_FIXTURE_MOMENTS === '1';
 config.watch.roots=[root]; config.watch.browserDropFolder=path.join(root,'captures');
 config.journal.search='lex';config.journal.index=path.join(root,'journal.sqlite');config.http.tailscale=false;config.http.port=17778;
 config.queues.transcription.active=false; config.queues.processing.active=false;
@@ -195,6 +196,17 @@ for (const i of smallFixture ? [191, 194, 197] : Array.from({ length: 200 }, (_,
     delete json.cleanedTranscription;
     delete json.playbackCues;
   }
+  if (threadFixture && (i === 191 || i === 194)) {
+    json.displayTitle = i === 191 ? 'Garage repair diary' : 'Supplier call';
+    json.segments = i === 191
+      ? [{ text: 'I started on the garage this weekend.', start: 0, end: 4 },
+        { text: 'The blue rain diverter needs a copper mounting bracket.', start: 6, end: 12 }]
+      : [{ text: 'I called the hardware supplier this afternoon.', start: 0, end: 5 },
+        { text: 'They have a copper mounting bracket for the blue rain diverter in stock.', start: 45, end: 52 }];
+    json.text = json.segments.map(segment => segment.text).join('\n\n');
+    delete json.cleanedTranscription;
+    delete json.playbackCues;
+  }
   if (i === 193 && process.env.DICTA_FIXTURE_PARAGRAPHS === '1') {
     const sentences = Array.from({length:26}, (_,n) => `Planning step ${n+1} is to review the kitchen measurements before ordering materials.`);
     json.text = json.cleanedTranscription = sentences.join(' ');
@@ -323,6 +335,7 @@ if (smallFixture) {
     || (personalFixture && route.path === '/settings/my-words')
     || ((answerFixture || reviewFixture) && route.path === '/notes/ask')
     || (reviewFixture && route.path === '/notes/review')
+    || (threadFixture && ['/notes/related', '/notes/threads', '/notes/threads/open'].includes(route.path))
     || (continuityFixture && ['/notes/chapters', '/notes/follow-up'].includes(route.path))
     || (cleanupPreviewFixture && route.path.startsWith('/notes/cleanup-preview')))) {
     app[route.method.toLowerCase()](route.path, route.handler);
@@ -372,14 +385,17 @@ wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 
 wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
 const fixtureAudio=path.join(root,'fixture-audio.wav');fs.writeFileSync(fixtureAudio,wav);
 if (momentFixture) {
-  for (const playable of [...notes.keys()].filter(file => file.endsWith('Fixture 191.json') || (meaningFixture && file.endsWith('Fixture 194.json')))) {
-    fs.copyFileSync(fixtureAudio, playable.slice(0, -5) + '.wav');
+  const playable = file => file.endsWith('Fixture 191.json') || ((meaningFixture || threadFixture) && file.endsWith('Fixture 194.json'));
+  for (const file of [...notes.keys()].filter(playable)) {
+    fs.copyFileSync(fixtureAudio, file.slice(0, -5) + '.wav');
   }
-  if (reviewFixture) {
+  if (reviewFixture || threadFixture) {
     const [file, note] = [...notes].find(([file]) => file.endsWith('Fixture 191.json'));
     const reference = referenceForPassage(file, note.transcriptionJson, 'original', 1);
-    saveMoment({ file, passage: reference, label: 'Diverter decision' });
+    saveMoment({ file, passage: reference, label: threadFixture ? 'Bracket detail' : 'Diverter decision' });
     note.transcriptionJson = JSON.parse(fs.readFileSync(file, 'utf8'));
+  }
+  if (reviewFixture) {
     app.post('/__fixture/review-offline', (_req, res) => {
       config.ollanet.cleanModel = '';
       res.json({ ok: true });
@@ -387,9 +403,7 @@ if (momentFixture) {
   }
   const productionAudio = apiRoutes.find(route => route.path === '/audio' && route.method === 'GET');
   app.get('/audio', (req, res, next) => {
-    const file = String(req.query.file);
-    return file.endsWith('Fixture 191.json') || (meaningFixture && file.endsWith('Fixture 194.json'))
-      ? productionAudio.handler(req, res) : next();
+    return playable(String(req.query.file)) ? productionAudio.handler(req, res) : next();
   });
 }
 // Opt-in real FFmpeg preparation with deterministic ASR output; no GPU/model calls.
