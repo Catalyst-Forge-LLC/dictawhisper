@@ -57,8 +57,9 @@
     }
     if (request === restoration) restoringAnchor = null;
   }
-  export function focusEntry(file) {
-    const button = entryNode(file)?.querySelector('.note-head');
+  export function focusEntry(file, play = false) {
+    const node = entryNode(file);
+    const button = (play ? node?.querySelector('[data-play-match]') : null) || node?.querySelector('.note-head');
     if (!button) return false;
     button.focus({ preventScroll: true });
     return true;

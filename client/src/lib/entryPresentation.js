@@ -1,5 +1,5 @@
 import { displayName } from './markPreview.js';
-import { readableParagraphs } from '../../../src/shared/readableParagraphs.ts';
+import { displayedTranscriptPassages as transcriptPassages } from '../../../src/shared/passageReference.ts';
 
 export function entryPresentation(entry, locale = 'en-US') {
   const json = entry?.transcriptionJson || {};
@@ -30,19 +30,7 @@ export function entryPresentation(entry, locale = 'en-US') {
 export { mayDoCounts } from '../../../src/shared/mayDoState.ts';
 import { mayDoCounts } from '../../../src/shared/mayDoState.ts';
 
-export function transcriptPassages(json, original = false) {
-  if (original || !String(json?.cleanedTranscription || '').trim()) {
-    if (json?.segments?.length) return json.segments;
-    return String(json?.text || '').split(/\n{2,}/).filter(text => text.trim()).map(text => ({ text, start: null, end: null }));
-  }
-  if (json.playbackCues?.length) return json.playbackCues.flatMap(cue => {
-    const paragraphs = readableParagraphs(cue.text);
-    // The server regenerates word-aligned cues on entry load. For a legacy cue
-    // without fresh timing, keep only its known start; never interpolate times.
-    return paragraphs.map((text, index) => ({ ...cue, text, start: index === 0 ? cue.start : null, end: paragraphs.length === 1 ? cue.end : null }));
-  });
-  return readableParagraphs(json.cleanedTranscription).map(text => ({ text, start: null, end: null }));
-}
+export { transcriptPassages };
 
 /** Copy the displayed version's passages, not Whisper's flattened text field. */
 export function transcriptCopyText(json, original = false) {

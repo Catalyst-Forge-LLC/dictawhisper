@@ -5,6 +5,8 @@ export function preserveHumanEdits(output: TranscriptionDocument, initial: Trans
   for (const key of ['entryId','recordedDate','recordedAt','recordedAtSource'] as const) {
     if (fresh[key] !== undefined) output[key] = fresh[key]; else delete output[key];
   }
+  if (fresh.savedMoments === undefined) delete output.savedMoments;
+  else output.savedMoments = fresh.savedMoments;
   output.displayTitle = fresh.displayTitle;
   output.starred = fresh.starred;
   if (fresh.tagsEditedAt || JSON.stringify(fresh.tags) !== JSON.stringify(initial.tags)) output.tags = fresh.tags;

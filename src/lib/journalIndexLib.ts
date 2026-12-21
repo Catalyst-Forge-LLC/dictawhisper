@@ -7,8 +7,12 @@ import { isSkippedWatchPath } from './fileSettleLib.ts';
 import { mayDoSummary, validMayDos, type MayDoFilter } from './mayDoLib.ts';
 import { dayOf } from './journalQueryLib.ts';
 import { readableParagraphs } from '../shared/readableParagraphs.ts';
+import type { PassageSource, SearchEvidence } from '../shared/passageReference.ts';
+import type { TranscriptionDocument } from '../types/transcription.ts';
+import { MAX_PASSAGE_QUOTE, passageQuoteRange, passagesForSource, referenceForPassage } from './passageEvidenceLib.ts';
+import { validSavedMoments } from '../shared/savedMomentState.ts';
 
-const SCHEMA_VERSION = '5';
+const SCHEMA_VERSION = '6';
 const PREVIEW_LIMIT = 200;
 
 export type SearchMode = 'lex' | 'semantic' | 'hybrid';
@@ -30,6 +34,7 @@ export type IndexSearchHit = {
   preview: string;
   snippet?: string;
   cue?: number | null;
+  evidence?: SearchEvidence;
   score: number;
   hasCleaned: boolean;
   audioError: string | null;
@@ -119,11 +124,22 @@ type NoteRow = {
   audio_error: string | null;
   starred: number;
   may_dos: string;
+  saved_moments: string;
   cleanup_error: string | null;
   mtime_ms: number;
   text_hash: string;
   body: string;
   raw: string;
+};
+
+type RankedSnapshot = {
+  key: string;
+  hits: IndexSearchHit[];
+  expiresAt: number;
+  mode: SearchMode;
+  query: string;
+  synonyms?: string[];
+  lexicalFiles: Set<string>;
 };
 
 function rowId(value: number | bigint | string): number {
@@ -140,7 +156,7 @@ export class JournalIndex {
   private db: DatabaseSync;
 
   private cursorSecret = randomBytes(32);
-  private snapshots = new Map<string, { key: string; hits: IndexSearchHit[]; expiresAt: number; mode: SearchMode }>();
+  private snapshots = new Map<string, RankedSnapshot>();
   private now: () => number;
 
   constructor(dbPath: string, options: { now?: () => number } = {}) {
@@ -209,6 +225,8 @@ export class JournalIndex {
     this.db.exec('CREATE INDEX IF NOT EXISTS notes_entry_id ON notes(entry_id)');
     this.db.exec('CREATE INDEX IF NOT EXISTS notes_starred ON notes(starred)');
     if (!noteCols.includes('may_dos')) this.db.exec("ALTER TABLE notes ADD COLUMN may_dos TEXT NOT NULL DEFAULT '[]'");
+    if (!noteCols.includes('saved_moments')) this.db.exec("ALTER TABLE notes ADD COLUMN saved_moments TEXT NOT NULL DEFAULT '[]'");
+    this.db.exec("CREATE INDEX IF NOT EXISTS notes_with_moments ON notes(entry_id) WHERE saved_moments <> '[]'");
     if (!noteCols.includes('cleanup_error')) {
       this.db.exec('ALTER TABLE notes ADD COLUMN cleanup_error TEXT');
       const update = this.db.prepare('UPDATE notes SET cleanup_error = ? WHERE json_file = ?');
@@ -312,17 +330,17 @@ export class JournalIndex {
   upsertSidecar(jsonFile: string): { rowid: number; changed: boolean; skipEmbed: boolean } | null {
     const parsed = readSidecarRow(jsonFile);
     if (!parsed) return null;
-    const existing = this.db.prepare('SELECT rowid, text_hash, mtime_ms, display_title, entry_id FROM notes WHERE json_file = ?').get(
+    const existing = this.db.prepare('SELECT rowid, text_hash, mtime_ms, display_title, entry_id, saved_moments FROM notes WHERE json_file = ?').get(
       parsed.json_file,
-    ) as { rowid: number; text_hash: string; mtime_ms: number; display_title: string; entry_id: string } | undefined;
-    if (existing && existing.text_hash === parsed.text_hash && existing.mtime_ms === parsed.mtime_ms && existing.display_title === parsed.display_title && existing.entry_id === (parsed.entry_id || '')) {
+    ) as { rowid: number; text_hash: string; mtime_ms: number; display_title: string; entry_id: string; saved_moments: string } | undefined;
+    if (existing && existing.text_hash === parsed.text_hash && existing.mtime_ms === parsed.mtime_ms && existing.display_title === parsed.display_title && existing.entry_id === (parsed.entry_id || '') && existing.saved_moments === parsed.saved_moments) {
       return { rowid: rowId(existing.rowid), changed: false, skipEmbed: Boolean(parsed.audio_error) };
     }
     if (existing) {
       this.db
         .prepare(
           `UPDATE notes SET entry_id=?, display_title=?, basename=?, day=?, year=?, month=?, folder=?, tags=?, preview=?,
-           has_cleaned=?, audio_error=?, starred=?, may_dos=?, cleanup_error=?, mtime_ms=?, text_hash=?, body=?, raw=? WHERE json_file=?`,
+           has_cleaned=?, audio_error=?, starred=?, may_dos=?, saved_moments=?, cleanup_error=?, mtime_ms=?, text_hash=?, body=?, raw=? WHERE json_file=?`,
         )
         .run(
           parsed.entry_id || '',
@@ -338,6 +356,7 @@ export class JournalIndex {
           parsed.audio_error,
           parsed.starred,
           parsed.may_dos,
+          parsed.saved_moments,
           parsed.cleanup_error,
           parsed.mtime_ms,
           parsed.text_hash,
@@ -357,8 +376,8 @@ export class JournalIndex {
     this.db
       .prepare(
         `INSERT INTO notes (entry_id, display_title, json_file, basename, day, year, month, folder, tags, preview, has_cleaned,
-         audio_error, starred, may_dos, cleanup_error, mtime_ms, text_hash, body, raw)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         audio_error, starred, may_dos, saved_moments, cleanup_error, mtime_ms, text_hash, body, raw)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         parsed.entry_id || '',
@@ -375,6 +394,7 @@ export class JournalIndex {
         parsed.audio_error,
         parsed.starred,
         parsed.may_dos,
+        parsed.saved_moments,
         parsed.cleanup_error,
         parsed.mtime_ms,
         parsed.text_hash,
@@ -507,6 +527,27 @@ export class JournalIndex {
     return rows.length === 1 ? rows[0].json_file : null;
   }
 
+  entryFilesById(id: string): string[] {
+    return (this.db.prepare('SELECT json_file FROM notes WHERE entry_id = ? LIMIT 2').all(id) as { json_file: string }[])
+      .map((row) => row.json_file);
+  }
+
+  savedMomentRows(limit: number, after?: { createdAt: string; id: string; entryId: string }) {
+    const afterFilter = after ? 'WHERE (createdAt, id, entryId) < (?, ?, ?)' : '';
+    const params = after ? [after.createdAt, after.id, after.entryId, limit] : [limit];
+    return this.db.prepare(`
+      WITH indexed_moments AS (
+        SELECT json_file AS file, entry_id AS entryId,
+               json_extract(m.value, '$.id') AS id, json_extract(m.value, '$.createdAt') AS createdAt
+        FROM notes n, json_each(n.saved_moments) m
+        WHERE n.saved_moments <> '[]' AND n.entry_id <> ''
+          AND NOT EXISTS (SELECT 1 FROM notes other WHERE other.entry_id = n.entry_id AND other.json_file <> n.json_file)
+      )
+      SELECT * FROM indexed_moments ${afterFilter}
+      ORDER BY createdAt DESC, id DESC, entryId DESC LIMIT ?
+    `).all(...params) as { file: string; entryId: string; id: string; createdAt: string }[];
+  }
+
   recent(options: { limit?: number; tags?: string[]; since?: string; until?: string } = {}): IndexSearchHit[] {
     const limit = Math.min(50, Math.max(1, options.limit || 20));
     const tags = (options.tags || []).map((tag) => tag.trim()).filter(Boolean);
@@ -621,7 +662,10 @@ export class JournalIndex {
       const sem = this.searchSemantic(options.queryEmbedding, { ...filters, limit: 500 });
       const hits = sortHits(requestedMode === 'semantic' ? sem : rrfMerge(lex, sem, 500), sort);
       const id = randomUUID();
-      snapshot = { key, hits, expiresAt: now + 60_000, mode: requestedMode };
+      snapshot = {
+        key, hits, expiresAt: now + 60_000, mode: requestedMode, query, synonyms: options.synonyms,
+        lexicalFiles: new Set(requestedMode === 'hybrid' ? lex.map(hit => hit.jsonFile) : []),
+      };
       // Bound both lifetime and memory, even when callers repeatedly create new searches.
       while (this.snapshots.size >= 32) this.snapshots.delete(this.snapshots.keys().next().value!);
       this.snapshots.set(id, snapshot);
@@ -656,14 +700,21 @@ export class JournalIndex {
     const order = (sort === 'relevance' && query ? 'rank ASC, ' : '') + `n.day ${direction}, n.basename ${direction}, n.json_file ${direction}`;
     const rows = this.db.prepare(`SELECT n.*, ${rank} AS rank, ${snippet} AS snippet FROM ${from} WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`)
       .all(...args, limit, offset) as (NoteRow & { rank: number; snippet?: string })[];
-    const items = rows.map(row => toHit(row, Number(row.rank), { snippet: row.snippet || undefined, cue: query ? cueIndexForQuery(row.body, query) : null }));
+    const evidenceFor = lexicalEvidenceFinder(query, options.synonyms, Boolean(query && from === 'notes n'));
+    const items = rows.map(row => {
+      const hit = toHit(row, Number(row.rank), { snippet: row.snippet || undefined });
+      return query ? attachEvidence(hit, evidenceFor(hit)) : hit;
+    });
     const hasMore = offset + items.length < total;
     return { items, total, countKind: 'exact', mode: 'lex', hasMore,
       nextCursor: hasMore ? this.encodeCursor({ key, revision, offset: offset + items.length }) : null };
   }
 
-  private snapshotPage(id: string, snapshot: { key: string; hits: IndexSearchHit[]; expiresAt: number; mode: SearchMode }, offset: number, limit: number): EntryPage {
-    const items = snapshot.hits.slice(offset, offset + limit);
+  private snapshotPage(id: string, snapshot: RankedSnapshot, offset: number, limit: number): EntryPage {
+    const evidenceFor = lexicalEvidenceFinder(snapshot.query, snapshot.synonyms);
+    const items = snapshot.hits.slice(offset, offset + limit).map(hit =>
+      snapshot.lexicalFiles.has(hit.jsonFile) ? attachEvidence(hit, evidenceFor(hit)) : hit,
+    );
     const hasMore = offset + items.length < snapshot.hits.length;
     return { items, total: snapshot.hits.length, countKind: 'ranked', candidateLimit: 500,
       mode: snapshot.mode, expiresAt: snapshot.expiresAt, hasMore,
@@ -692,7 +743,7 @@ export class JournalIndex {
         const rows = this.db
           .prepare(
             `SELECT n.entry_id, n.json_file, n.display_title, n.basename, n.day, n.tags, n.preview, n.has_cleaned, n.audio_error, n.starred, n.may_dos,
-                    n.body, snippet(notes_fts, 2, '', '', '…', 24) AS snippet,
+                    snippet(notes_fts, 2, '', '', '…', 24) AS snippet,
                     bm25(notes_fts) AS rank
              FROM notes_fts
              JOIN notes n ON n.rowid = notes_fts.rowid
@@ -701,7 +752,7 @@ export class JournalIndex {
              LIMIT ?`,
           )
           .all(match, ...params, options.limit) as Array<
-          Omit<NoteRow, 'mtime_ms' | 'text_hash' | 'raw' | 'year' | 'month' | 'folder'> & {
+          Omit<NoteRow, 'mtime_ms' | 'text_hash' | 'body' | 'raw' | 'year' | 'month' | 'folder'> & {
             rank: number;
             snippet?: string;
           }
@@ -709,7 +760,6 @@ export class JournalIndex {
         return rows.map((row) =>
           toHit(row, Number(row.rank) || 0, {
             snippet: String(row.snippet || '').trim() || undefined,
-            cue: cueIndexForQuery(row.body, query),
           }),
         );
       } catch {
@@ -933,7 +983,8 @@ export function readSidecarRow(jsonFile: string): NoteRow | null {
   const raw = String(json.text || '').trim();
   const source = cleaned || raw;
   const audioError = json.audioError ? String(json.audioError) : null;
-  if (!source && !audioError && !Array.isArray(json.segments)) return null;
+  const moments = validSavedMoments(json.savedMoments).filter((row) => row.reference.entryId === json.entryId);
+  if (!source && !audioError && !Array.isArray(json.segments) && !moments.length) return null;
   const tags = Array.isArray(json.tags)
     ? json.tags.map((tag) => String(tag).trim()).filter(Boolean)
     : [];
@@ -962,6 +1013,7 @@ export function readSidecarRow(jsonFile: string): NoteRow | null {
     audio_error: audioError,
     starred,
     may_dos: JSON.stringify(validMayDos(json.mayDos)),
+    saved_moments: JSON.stringify(moments.map(({ id, createdAt }) => ({ id, createdAt }))),
     cleanup_error: json.cleanupError ? String(json.cleanupError) : null,
     mtime_ms: mtimeMs,
     text_hash: textHash,
@@ -1042,6 +1094,92 @@ export function cueIndexForQuery(body: string, query: string): number | null {
     return tokens.some((token) => lower.includes(token));
   });
   return index >= 0 ? index : null;
+}
+
+type LexicalGroup = { term: string; exact: boolean }[];
+
+function foldedWord(word: string): string {
+  return word.toLowerCase().normalize('NFD').replace(/(\p{Script=Latin})\p{M}+/gu, '$1');
+}
+
+function evidenceGroups(query: string, synonyms: string[]): LexicalGroup[] {
+  return [...new Set(queryTokens(query).map(token => token.toLowerCase()))].map(token =>
+    synonymGroupFor(token, synonyms)
+      .filter(alias => /^[\p{L}\p{N}\p{M}]+$/u.test(alias))
+      .map(alias => ({ term: foldedWord(alias), exact: FTS_WORDS.has(alias.toLowerCase()) })),
+  );
+}
+
+/** Find the narrowest span that accounts for every requested word group. */
+function lexicalSpan(text: string, groups: LexicalGroup[]): { start: number; end: number } | undefined {
+  if (!groups.length) return undefined;
+  const words: { start: number; groups: number[] }[] = [];
+  const counts = new Uint32Array(groups.length);
+  let missing = groups.length;
+  let left = 0;
+  let best: { start: number; end: number } | undefined;
+  for (const match of text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)) {
+    const token = foldedWord(match[0]);
+    const matched: number[] = [];
+    for (let group = 0; group < groups.length; group += 1) {
+      if (groups[group].some(({ term, exact }) => exact ? token === term : token.startsWith(term))) {
+        matched.push(group);
+        if (counts[group]++ === 0) missing -= 1;
+      }
+    }
+    if (!matched.length) continue;
+    const end = match.index + match[0].length;
+    words.push({ start: match.index, groups: matched });
+    while (missing === 0) {
+      const first = words[left++];
+      if (!best || end - first.start < best.end - best.start) best = { start: first.start, end };
+      for (const group of first.groups) if (--counts[group] === 0) missing += 1;
+    }
+  }
+  return best;
+}
+
+function lexicalEvidenceFinder(query: string, synonyms: string[] = [], filenameFallback = false) {
+  if (filenameFallback || isFilenameQuery(query)) return (): SearchEvidence => ({ kind: 'filename' });
+  const groups = evidenceGroups(query, synonyms);
+  return (hit: IndexSearchHit): SearchEvidence => {
+    try {
+      const json = JSON.parse(fs.readFileSync(hit.jsonFile, 'utf8')) as TranscriptionDocument;
+      // Prefer the default reader version when it can show the whole match.
+      for (const source of ['readable', 'original'] satisfies PassageSource[]) {
+        // Avoid regenerating a long recording's alignment when Readable
+        // does not contain the query's terms.
+        if (source === 'readable' && !lexicalSpan(String(json.cleanedTranscription || ''), groups)) continue;
+        const passages = passagesForSource(json, source);
+        for (let cueIndex = 0; cueIndex < passages.length; cueIndex += 1) {
+          const text = passages[cueIndex]?.text;
+          if (!text) continue;
+          const span = lexicalSpan(text, groups);
+          if (!span || span.end - span.start > MAX_PASSAGE_QUOTE) continue;
+          const reference = referenceForPassage(
+            hit.jsonFile, json, source, cueIndex, passageQuoteRange(text, span.start, span.end), passages,
+          );
+          if (reference) return { kind: 'passage', reference };
+        }
+      }
+    } catch {
+      // A ranked snapshot can outlive a moved or replaced sidecar. A broken
+      // detail must never drop its entry from this already-paged result set.
+    }
+    if (lexicalSpan(hit.displayTitle || '', groups)) return { kind: 'title' };
+    if (lexicalSpan(hit.basename, groups)) return { kind: 'filename' };
+    if (lexicalSpan(hit.tags.join(' '), groups)) return { kind: 'tags' };
+    return { kind: 'distributed' };
+  };
+}
+
+function attachEvidence(hit: IndexSearchHit, evidence: SearchEvidence): IndexSearchHit {
+  if (evidence.kind === 'passage') {
+    const { reference } = evidence;
+    const isDefault = hit.hasCleaned ? reference.source === 'readable' : reference.source === 'original';
+    return { ...hit, evidence, snippet: reference.quote, cue: isDefault ? reference.cueIndex : null };
+  }
+  return { ...hit, evidence, snippet: undefined, cue: null };
 }
 
 export function isFilenameQuery(query: string): boolean {

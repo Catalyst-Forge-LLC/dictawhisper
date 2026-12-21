@@ -17,6 +17,7 @@
   import EntryListPane from './EntryListPane.svelte';
   import PendingEntry from './PendingEntry.svelte';
   import EntryReader from './EntryReader.svelte';
+  import SavedMoments from './SavedMoments.svelte';
   import { entryPresentation } from '../entryPresentation.js';
 
   const dispatch = createEventDispatcher();
@@ -41,6 +42,8 @@
   let readerState = { tab: 'transcript', scroll: 0, time: 0 };
   let session = createWorkspaceSession();
   let returnFocusFile = '';
+  let returnFocusPlay = false;
+  let returnMoment = null;
   let committedKey = '';
   let requestBusy = false;
   let searchController;
@@ -91,6 +94,18 @@
   let pagingComplete;
   let moreRequest = 0;
   let landCue = null;
+  let selectedPassage = null;
+  let passageRequest = null;
+  let selectedMoment = null;
+  let savedMoments;
+  let momentsOpen = false;
+  let moments = [];
+  let momentCursor = '';
+  let momentsLoading = false;
+  let momentsError = '';
+  let momentsMessage = '';
+  let momentBusy = '';
+  let momentsRequest = 0;
   let searchTimer;
   let lastSearchKey = '';
   let lastBrowseKey = '';
@@ -186,6 +201,7 @@
       day: hit.day || json.day || '',
       snippet: hit.snippet || json.snippet || '',
       cue: hit.cue ?? json.cue ?? null,
+      evidence: hit.evidence,
       transcriptionJson: {
         entryId: hit.entryId || json.entryId,
         displayTitle: hit.displayTitle || json.displayTitle,
@@ -232,6 +248,87 @@
     const data = await response.json().catch(() => ({}));
     if (!response.ok) { const error = new Error(data.error || `request failed (${response.status})`); error.code = data.code; throw error; }
     return data;
+  }
+
+  function momentKey(moment) { return `${moment.entryId}:${moment.id}`; }
+
+  async function loadMoments(append = false) {
+    if (append && (momentsLoading || !momentCursor)) return;
+    const request = ++momentsRequest;
+    momentsLoading = true;
+    momentsError = '';
+    const suffix = append ? `&cursor=${encodeURIComponent(momentCursor)}` : '';
+    try {
+      const data = await fetchJson(`/notes/moments?limit=20${suffix}`);
+      if (request !== momentsRequest) return;
+      if (!Array.isArray(data.items)) throw new Error('Saved moments are unavailable. Restart DictaWhisper and refresh.');
+      const next = data.items;
+      moments = append
+        ? [...new Map([...moments, ...next].map(item => [momentKey(item), item])).values()]
+        : next;
+      momentCursor = data.hasMore ? data.nextCursor : '';
+    } catch (error) {
+      if (request === momentsRequest) momentsError = error.message;
+    } finally {
+      if (request === momentsRequest) momentsLoading = false;
+    }
+  }
+
+  async function saveMoment(file, reference) {
+    const locator = reference.quoteFingerprint ? { passage: reference } : reference;
+    const data = await postJson('/notes/moments', { file, ...locator });
+    if (!data.moment?.id) throw new Error('The server did not confirm the save. Restart DictaWhisper and try again.');
+    if (momentsOpen) void loadMoments();
+    return data.moment;
+  }
+
+  async function openSavedMoment({ moment, play }) {
+    const navigation = navigationRequest;
+    const key = momentKey(moment);
+    momentBusy = key;
+    momentsError = '';
+    momentsMessage = '';
+    try {
+      const params = new URLSearchParams({ entryId: moment.entryId, id: moment.id });
+      const data = await fetchJson(`/notes/moments/open?${params}`);
+      if (navigation !== navigationRequest) return;
+      const current = data.moment;
+      if (!current?.file) throw new Error('Could not open this saved moment. Refresh the list and retry.');
+      if (window.innerWidth < 1200) navigationOpen = false;
+      const audioOnly = !current.reference && !current.audioStale && Number.isFinite(current.start)
+        ? { start: current.start, end: current.end, timing: current.timing, audioRevision: current.audioRevision }
+        : null;
+      await openEntry({ file: current.file, reference: current.reference, audioOnly,
+        play, moment: current, momentOrigin: { key, play } }, { focus: true });
+    } catch (error) {
+      if (navigation === navigationRequest) momentsError = error.message;
+    } finally {
+      if (momentBusy === key) momentBusy = '';
+    }
+  }
+
+  async function removeSavedMoment(moment) {
+    momentBusy = momentKey(moment);
+    momentsError = '';
+    momentsMessage = '';
+    try {
+      const data = await postJson('/notes/moments/remove', { entryId: moment.entryId, id: moment.id });
+      if (data.ok !== true) throw new Error('The server did not confirm removal. Refresh the list and retry.');
+      // Ignore a list request that started before this removal was acknowledged.
+      momentsRequest += 1;
+      momentsLoading = false;
+      const position = moments.findIndex(item => momentKey(item) === momentBusy);
+      moments = moments.filter(item => momentKey(item) !== momentBusy);
+      momentsMessage = 'Saved moment removed.';
+      momentBusy = '';
+      await tick();
+      const nearby = moments[Math.max(0, Math.min(position, moments.length - 1))];
+      savedMoments?.focusMoment(nearby ? momentKey(nearby) : '');
+    } catch (error) {
+      momentsError = error.message;
+    } finally {
+      momentBusy = '';
+    }
   }
 
   async function loadMeta() {
@@ -293,7 +390,10 @@
   function historySnapshot() {
     saveReader();
     saveSession();
+    // Browser history restores the source position without storing excerpt text.
+    const passage = selectedPassage ? { ...selectedPassage, quote: undefined } : null;
     return { version: 1, anchor: session.anchors.get(committedKey) || null, returnFocusFile,
+      returnFocusPlay, returnMoment, passage,
       reader: selectedFile ? session.reader(selectedFile) : null, browseSort };
   }
 
@@ -324,7 +424,10 @@
   }
 
   async function restoreList(anchor) {
-    if (!anchor) { entryScroll?.scrollTo({ top: 0 }); return; }
+    if (!anchor || !visibleItems.some(note => note.jsonFile === anchor.key)) {
+      entryScroll?.scrollTo({ top: 0 });
+      return;
+    }
     await tick();
     await noteList?.restoreAnchor(anchor);
   }
@@ -515,7 +618,11 @@
   function applyNote(data) {
     if (!data?.jsonFile) return data;
     const summary = transcriptions.find(note => note.jsonFile === data.jsonFile) || remoteHits?.find(note => note.jsonFile === data.jsonFile);
-    data = { ...summary, ...data, day: data.day || summary?.day };
+    const entrySummary = { ...summary };
+    delete entrySummary.snippet;
+    delete entrySummary.cue;
+    delete entrySummary.evidence;
+    data = { ...entrySummary, ...data, day: data.day || summary?.day };
     noteCache = { ...noteCache, [data.jsonFile]: data };
     transcriptions = transcriptions.map(note => note.jsonFile === data.jsonFile ? data : note);
     if (remoteHits) remoteHits = remoteHits.map(note => note.jsonFile === data.jsonFile ? { ...note, ...data } : note);
@@ -530,10 +637,17 @@
   }
 
   async function openEntry(selection, { kind = 'push', focus = false, keepFocus = false, cue } = {}) {
-    let jsonFile = typeof selection === 'string' ? selection : selection.file;
-    focus = !keepFocus && (focus || Boolean(selection.keyboard) || Boolean(compactMedia?.matches));
+    const intent = typeof selection === 'string' ? { file: selection } : selection;
+    const jsonFile = intent.file;
+    const hit = kind === 'none' ? null : remoteHits?.find(note => note.jsonFile === jsonFile);
+    const reference = intent.reference ?? (!intent.tab && !intent.moment && hit?.evidence?.kind === 'passage' ? hit.evidence.reference : null);
+    const jump = Boolean(reference || intent.audioOnly);
+    focus = !keepFocus && (focus || Boolean(intent.keyboard) || Boolean(compactMedia?.matches));
     if (!jsonFile) return;
-    if (selectedFile === jsonFile && !detailError) { if (typeof selection === 'object' && selection.tab) onReaderTab({ detail: { tab: selection.tab } }); return; }
+    if (selectedFile === jsonFile && !detailError && !jump && !intent.moment) {
+      if (intent.tab) onReaderTab({ detail: { tab: intent.tab } });
+      return;
+    }
     if (kind !== 'none') navigationRequest += 1;
     const anchor = saveListAnchor(jsonFile);
     saveReader(true);
@@ -541,23 +655,30 @@
     const request = ++detailRequest;
     selectedFile = jsonFile;
     returnFocusFile = jsonFile;
+    returnFocusPlay = Boolean(intent.returnFocusPlay ?? intent.play);
+    returnMoment = intent.momentOrigin || null;
+    selectedPassage = reference;
+    selectedMoment = intent.moment || null;
+    passageRequest = null;
+    if (reference) showRaw = { ...showRaw, [jsonFile]: reference.source === 'original' };
     const targetReader = { ...session.reader(jsonFile) };
-    if (typeof selection === 'object' && selection.tab) targetReader.tab = selection.tab;
+    if (jump || intent.moment) targetReader.tab = 'transcript';
+    else if (intent.tab) targetReader.tab = intent.tab;
     else if (kind !== 'none' && libraryView === 'maydos') targetReader.tab = 'maydos';
     readerState = targetReader; restoringReader = true;
     const neededHydration = !noteCache[jsonFile];
     detailLoading = neededHydration; detailError = '';
-    landCue = cue !== undefined ? cue : remoteHits?.find(note => note.jsonFile === jsonFile)?.cue ?? null;
+    landCue = jump || hit?.evidence || intent.moment ? null : cue !== undefined ? cue : hit?.cue ?? null;
     writeInboxUrl(kind);
     await tick();
     if (request !== detailRequest) return;
     await restoreList(anchor);
     if (request !== detailRequest) return;
-    if (!neededHydration) { if (landCue == null) detailScroll.scrollTop = targetReader.scroll; restoringReader = false; }
+    if (!neededHydration) { if (landCue == null && !jump) detailScroll.scrollTop = targetReader.scroll; restoringReader = false; }
     if (focus) detailHeading?.focus({ preventScroll: true });
     else if (!keepFocus) {
       await new Promise(resolve => requestAnimationFrame(resolve));
-      if (request === detailRequest && (document.activeElement === document.body || entryScroll?.contains(document.activeElement))) noteList?.focusEntry(jsonFile);
+      if (request === detailRequest && (document.activeElement === document.body || entryScroll?.contains(document.activeElement))) noteList?.focusEntry(jsonFile, intent.play);
     }
     try {
       let item = activityItems.find(item=>item.jsonFile===jsonFile);
@@ -573,22 +694,31 @@
       }
       await hydrateNote(jsonFile);
       if (request !== detailRequest || selectedFile !== jsonFile) return;
+      if (jump) passageRequest = { reference, audioOnly: intent.audioOnly, play: Boolean(intent.play), focus, requestId: request };
     } catch (error) {
       if (request === detailRequest) detailError = error.message || String(error);
     } finally {
       if (request === detailRequest) {
         detailLoading = false;
         await tick();
-        if (neededHydration && selectedFile === jsonFile && landCue == null) detailScroll.scrollTop = targetReader.scroll;
+        if (neededHydration && selectedFile === jsonFile && landCue == null && !jump) detailScroll.scrollTop = targetReader.scroll;
         restoringReader = false;
       }
     }
   }
 
-  async function restoreCardFocus(file) {
+  async function restoreCardFocus(file, play = false, momentOrigin = null) {
+    if (momentOrigin) {
+      navigationOpen = true;
+      momentsOpen = true;
+      await tick();
+      // The compact rail first focuses its Close button when it opens.
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      if (savedMoments?.focusMoment(momentOrigin.key, momentOrigin.play)) return;
+    }
     await tick();
     await restoreList(session.anchors.get(committedKey));
-    if (!noteList?.focusEntry(file)) {
+    if (!noteList?.focusEntry(file, play)) {
       const nearest = visibleItems.find(note => note.jsonFile === session.anchors.get(committedKey)?.key) || visibleItems[0];
       if (!nearest || !noteList?.focusEntry(nearest.jsonFile)) searchInput?.focus({ preventScroll: true });
     }
@@ -598,9 +728,13 @@
     navigationRequest += 1;
     saveReader(true); saveListAnchor(); writeInboxUrl();
     const file = returnFocusFile || selectedFile;
+    const play = returnFocusPlay;
+    const momentOrigin = returnMoment;
     detailRequest += 1; restoringReader = false; selectedFile = ''; detailLoading = false; detailError = ''; landCue = null;
+    selectedPassage = null; passageRequest = null; selectedMoment = null;
+    returnFocusPlay = false; returnMoment = null;
     writeInboxUrl('push');
-    await restoreCardFocus(file);
+    await restoreCardFocus(file, play, momentOrigin);
   }
 
   async function stepEntry(direction) {
@@ -811,6 +945,8 @@
     clearTimeout(searchTimer);
     historyReplay = true;
     const previousFile = selectedFile;
+    const previousPlay = returnFocusPlay;
+    const previousMoment = returnMoment;
     const parsed = applyInboxUrl();
     const snapshot = history.state?.dwWorkspace;
     browseSort = snapshot?.browseSort || (!parsed.q.trim() ? parsed.sort : '');
@@ -819,14 +955,19 @@
     returnFocusFile = snapshot?.returnFocusFile || previousFile;
     pendingAnchor = snapshot?.anchor || session.anchors.get(workspaceKey(inboxState()));
     selectedFile = '';
-    if (parsed.file) void openEntry(parsed.file, { kind: 'none', focus: true, cue: landCue });
-    else { detailRequest += 1; restoringReader = false; detailLoading = false; detailError = ''; }
+    if (parsed.file) void openEntry({ file: parsed.file, reference: snapshot?.passage, momentOrigin: snapshot?.returnMoment,
+      returnFocusPlay: snapshot?.returnFocusPlay }, { kind: 'none', focus: true, cue: landCue });
+    else {
+      detailRequest += 1; restoringReader = false; detailLoading = false; detailError = '';
+      selectedPassage = null; passageRequest = null; selectedMoment = null;
+      returnFocusPlay = false; returnMoment = null;
+    }
     await tick();
     lastSearchKey = workspaceKey(inboxState());
     historyReplay = false;
     await runRemoteFilter();
     if (navigation !== navigationRequest) return;
-    if (!parsed.file) await restoreCardFocus(returnFocusFile);
+    if (!parsed.file) await restoreCardFocus(returnFocusFile, previousPlay, previousMoment);
   }
 
   function saveWorkspace() { saveListAnchor(); saveReader(); saveSession(); }
@@ -855,13 +996,15 @@
     window.addEventListener('pagehide', saveWorkspace);
     void runRemoteFilter();
     void loadMeta();
-    if (parsed.file) void openEntry(parsed.file, { kind: 'none', cue: landCue });
+    const snapshot = history.state?.dwWorkspace;
+    if (parsed.file) void openEntry({ file: parsed.file, reference: snapshot?.passage, momentOrigin: snapshot?.returnMoment,
+      returnFocusPlay: snapshot?.returnFocusPlay }, { kind: 'none', cue: landCue });
     writeInboxUrl();
     return () => {
       saveListAnchor(); saveReader(true); saveSession();
       socket.off('notes-index', onNotesIndex); socket.off('transcription', onTranscription);
       window.removeEventListener('popstate', onPopState); window.removeEventListener('pagehide', saveWorkspace); compactMedia.removeEventListener('change', onPaneResize);
-      clearTimeout(searchTimer); filterRequest += 1; browseRequest += 1; detailRequest += 1;
+      clearTimeout(searchTimer); filterRequest += 1; browseRequest += 1; detailRequest += 1; momentsRequest += 1;
       searchController?.abort(); browseController?.abort(); moreController?.abort(); moreRequest += 1; moreBusy = false;
     };
   });
@@ -882,6 +1025,10 @@
         <button class:is-active={libraryView === 'maydos'} aria-current={libraryView === 'maydos' ? 'page' : undefined} on:click={() => chooseLibrary('maydos')}><AppIcon name="maydos"/><span class="nav-label">MayDos</span></button>
         <button class:is-active={libraryView === 'attention'} aria-current={libraryView === 'attention' ? 'page' : undefined} on:click={() => chooseLibrary('attention')}><AppIcon name="attention"/><span class="nav-label">Needs attention</span></button>
       </nav>
+      <SavedMoments bind:this={savedMoments} bind:open={momentsOpen} items={moments} {connected}
+        loading={momentsLoading} hasMore={Boolean(momentCursor)} busy={momentBusy} error={momentsError} message={momentsMessage}
+        on:load={() => loadMoments()} on:more={() => loadMoments(true)}
+        on:openmoment={event => openSavedMoment(event.detail)} on:remove={event => removeSavedMoment(event.detail)} />
         {#if tagCloud.length}
     <details class="tags-card">
       <summary><span class="dw-with-icon"><AppIcon name="tags" size={16}/>Tags</span></summary>
@@ -1047,12 +1194,15 @@
             {#if cursorExpired}<p class="outside-results" role="status">Results changed or expired. <button class="dw-text-btn" disabled={requestBusy} on:click={refreshResults}>Refresh results</button></p>
             {:else if moreError}<p class="dw-error" role="alert">{moreError} <button class="dw-text-btn" on:click={loadMore}>Retry loading more</button></p>{/if}
             {#if outsideResults}<p class="outside-results" role="status">This entry is outside the current results. <button class="dw-text-btn" on:click={closeDetail}>Close entry</button></p>{/if}
-            {#if detailError}<p class="dw-error" role="alert">{detailError}</p><button class="dw-btn-secondary" on:click={() => { void openEntry(selectedFile, { kind: 'none', keepFocus: true }); }}>Retry opening entry</button>
+            {#if selectedMoment?.textStale || selectedMoment?.audioStale}
+              <p class="outside-results" role="status">{selectedMoment.textStale ? 'The transcript changed since you saved this moment.' : ''} {selectedMoment.audioStale ? 'The saved audio position is unavailable.' : ''}</p>
+            {/if}
+            {#if detailError}<p class="dw-error" role="alert">{detailError}</p><button class="dw-btn-secondary" on:click={() => { void openEntry({ file: selectedFile, reference: selectedPassage }, { kind: 'none', keepFocus: true }); }}>Retry opening entry</button>
             {:else if detailLoading}<p class="dw-empty">Loading entry…</p>
             {:else if selectedNote}
               {#if selectedNote.transcriptionJson?._pending && selectedActivity}<PendingEntry item={selectedActivity} savedTime={readerState.time} on:time={event=>onAudioTime(selectedNote,event.detail)} />
               {:else}{#key selectedFile}
-                <NoteCard transcription={selectedNote} variant="detail" activityItem={selectedActivity} expanded={true} selected={true} query={searchQuery} {selectedTags} showRaw={Boolean(showRaw[selectedFile])} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} detailTab={readerState.tab} savedTime={readerState.time} on:tab={onReaderTab} saveDisplayTitle={saveTitle} {landCue} {connected} saveMayDoStatus={setMayDoStatus} extractMayDos={extractNoteMayDos} on:configurecleanup={() => dispatch('configurecleanup')}
+                <NoteCard transcription={selectedNote} variant="detail" activityItem={selectedActivity} expanded={true} selected={true} query={searchQuery} {selectedTags} showRaw={Boolean(showRaw[selectedFile])} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} detailTab={readerState.tab} savedTime={readerState.time} on:tab={onReaderTab} saveDisplayTitle={saveTitle} {landCue} {passageRequest} {saveMoment} {connected} saveMayDoStatus={setMayDoStatus} extractMayDos={extractNoteMayDos} on:configurecleanup={() => dispatch('configurecleanup')}
                               on:toggle={(event) => openEntry(event.detail)}
             on:star={(event) => starNote(event.detail.jsonFile, event.detail.starred)}
             on:tag={(event) => toggleTag(event.detail)}

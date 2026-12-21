@@ -23,6 +23,7 @@ import { MayDoJobStore } from '../src/lib/mayDoJobLib.ts';
 import { extractMayDos } from '../src/lib/mayDoService.ts';
 import { mayDoSourceHash, mayDoExtractionState } from '../src/lib/mayDoLib.ts';
 import { parseMayDoFilter, parseMayDoStatusSet } from '../src/lib/mayDoLib.ts';
+import { passageRevisionsFor } from '../src/lib/passageEvidenceLib.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dictawhisper-ux01-'));
 config.watch.roots=[root]; config.watch.browserDropFolder=path.join(root,'captures');
@@ -56,6 +57,26 @@ for (let i = 0; i < 200; i++) {
     json.playbackCues = json.cleanedTranscription.split('\n\n').map((text,n) => ({text,start:n*5,end:n*5+5}));
   }
   if (i === 198) { delete json.cleanedTranscription; delete json.playbackCues; json.text = 'Original-only fixture text. Copying and reading work without cleanup.'; }
+  if (process.env.DICTA_FIXTURE_MOMENTS === '1' && i === 191) {
+    json.displayTitle = 'Garage source fixture';
+    json.segments = [
+      { text: 'I looked at the back step first.', start: 0, end: 3 },
+      { text: 'The blue rain diverter needs a new bracket.', start: 6, end: 9 },
+    ];
+    json.text = json.segments.map(segment => segment.text).join(' ');
+    json.cleanedTranscription = 'I looked at the back step.\n\nThe drain needs a new bracket.';
+    json.playbackCues = [
+      { text: 'I looked at the back step.', start: 0, end: 3 },
+      { text: 'The drain needs a new bracket.', start: 6, end: 9 },
+    ];
+  }
+  if (process.env.DICTA_FIXTURE_MOMENTS === '1' && i === 194) {
+    json.displayTitle = 'Long source fixture';
+    json.text = `${text}\n\nPut the copper escutcheon under the back shelf.`;
+    json.cleanedTranscription = json.text;
+    json.playbackCues = [...json.playbackCues,
+      { text: 'Put the copper escutcheon under the back shelf.', start: 2099, end: 2103 }];
+  }
   if (i === 193 && process.env.DICTA_FIXTURE_PARAGRAPHS === '1') {
     const sentences = Array.from({length:26}, (_,n) => `Planning step ${n+1} is to review the kitchen measurements before ordering materials.`);
     json.text = json.cleanedTranscription = sentences.join(' ');
@@ -143,6 +164,9 @@ app.post('/notes/activity/retry',async(req,res,next)=>{const item=activity.byId(
 for(const route of apiRoutes.filter(route=>['/audio/capabilities','/audio/upload','/notes/activity/retry','/notes/activity/process-now'].includes(route.path) || route.path==='/audio'&&route.method==='POST'))app[route.method.toLowerCase()](route.path,route.handler);
 app.post('/notes/trash/remove',(req,res,next)=>{if(trashMode==='fail'){trashMode='normal';return res.status(503).json({error:'Fixture removal unavailable. Entry retained; try again.'});}next();});
 for(const route of apiRoutes.filter(route=>route.path.startsWith('/notes/trash')||route.path.startsWith('/notes/organization')||['/settings','/tools/entries/identity','/tools/index/rebuild','/tags/consolidate/preview','/tags/consolidate/apply'].includes(route.path)))app[route.method.toLowerCase()](route.path,route.handler);
+for (const route of apiRoutes.filter(route => route.path.startsWith('/notes/moments'))) {
+  app[route.method.toLowerCase()](route.path, route.handler);
+}
 let trashMode='normal';app.post('/__fixture/trash-mode',(req,res)=>{trashMode=req.body.mode;res.json({ok:true});});
 let extractionMode='normal', extractionCalls=0;
 app.post('/__fixture/maydo-mode',(req,res)=>{extractionMode=req.body.mode;res.json({ok:true});});
@@ -189,8 +213,10 @@ app.get('/notes/search', (req, res) => {
 app.get('/note', (req, res) => {
   const note = fs.existsSync(String(req.query.file)) ? (notes.get(req.query.file)||readTranscription(String(req.query.file))) : null;
   if(note) {
-    note.transcriptionJson=process.env.DICTA_FIXTURE_PARAGRAPHS === '1' ? readTranscription(note.jsonFile).transcriptionJson : JSON.parse(fs.readFileSync(note.jsonFile,'utf8'));
+    const currentCues = process.env.DICTA_FIXTURE_PARAGRAPHS === '1' || process.env.DICTA_FIXTURE_MOMENTS === '1';
+    note.transcriptionJson = currentCues ? readTranscription(note.jsonFile).transcriptionJson : JSON.parse(fs.readFileSync(note.jsonFile,'utf8'));
     note.transcriptionJson.mayDoState=mayDoExtractionState(note.transcriptionJson);
+    note.passageContext = passageRevisionsFor(note.jsonFile, note.transcriptionJson);
   }
   setTimeout(() => note ? res.json(note) : res.status(404).json({ error: 'Fixture entry unavailable' }), String(req.query.file).includes('Fixture 003') ? 1600 : 50);
 });
@@ -214,6 +240,10 @@ wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
 wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
 wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
 const fixtureAudio=path.join(root,'fixture-audio.wav');fs.writeFileSync(fixtureAudio,wav);
+if (process.env.DICTA_FIXTURE_MOMENTS === '1') {
+  const playable = [...notes.keys()].find(file => file.endsWith('Fixture 191.json'));
+  if (playable) fs.copyFileSync(fixtureAudio, playable.slice(0, -5) + '.wav');
+}
 // Opt-in real FFmpeg preparation with deterministic ASR output; no GPU/model calls.
 // DICTA_FIXTURE_AUDIO_RESCUE=1 node --experimental-strip-types scripts/ux01-fixture.mjs
 if (process.env.DICTA_FIXTURE_AUDIO_RESCUE === '1') {
@@ -239,6 +269,11 @@ if (process.env.DICTA_FIXTURE_AUDIO_RESCUE === '1') {
   batchFixture=batches;
   for (const route of createTranscriptionBatchRoutes(()=>batches)) app[route.method.toLowerCase()](route.path,route.handler);
   app.get('/audio', (req, res, next) => { const file = findAudioForSidecar(String(req.query.file || '')); if (file) res.sendFile(file); else next(); });
+}
+if (process.env.DICTA_FIXTURE_MOMENTS === '1') {
+  const productionAudio = apiRoutes.find(route => route.path === '/audio' && route.method === 'GET');
+  app.get('/audio', (req, res, next) => String(req.query.file).endsWith('Fixture 191.json')
+    ? productionAudio.handler(req, res) : next());
 }
 app.get('/audio', (req, res) => { if (String(req.query.file).includes('Fixture 197')) { res.status(404).json({ error: 'Missing fixture audio' }); return; } res.sendFile(fixtureAudio); });
 app.post('/__fixture/expire', (_req, res) => { fixtureTime += 60_001; res.json({ ok: true }); });

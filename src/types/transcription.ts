@@ -55,6 +55,7 @@ export type TranscriptionDocument = {
   /** Legacy Bark candidates are upgraded when reviewed and accepted. */
   asrExperiment?: AsrRecord;
   entryId?: string;
+  savedMoments?: import('../shared/savedMomentState.ts').SavedMoment[];
   recordedDate?: string;
   recordedAt?: string;
   recordedAtSource?: string;

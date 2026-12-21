@@ -92,6 +92,17 @@ function locate(id: string): { directory: string; manifest: Manifest } | null {
   }
   return null;
 }
+
+async function preserveAudioTimes(source: string, destination: string) {
+  if (!audioExtensions.includes(path.extname(source).toLowerCase())) return;
+  try {
+    const { atime, mtimeMs } = await fs.promises.stat(source);
+    // The destination holds the same verified audio bytes. Keep its playback revision
+    // stable across a copy-based move, including when Trash is on another volume.
+    await fs.promises.utimes(destination, atime, new Date(Math.floor(mtimeMs)));
+  } catch { /* Filesystems without timestamp support may require a fresh playback reference. */ }
+}
+
 /** Copy, verify all bytes, then remove sources. Never overwrite a destination. */
 export async function transferBundle(pairs: { source: string; destination: string }[], inject?: (phase: 'copy' | 'remove', index: number) => void) {
   const copied: typeof pairs = [], removed: typeof pairs = [];
@@ -105,13 +116,18 @@ export async function transferBundle(pairs: { source: string; destination: strin
       expected.set(row.source,before);
       await fs.promises.copyFile(row.source, row.destination, fs.constants.COPYFILE_EXCL); copied.push(row);
       if (await hash(row.destination) !== before || await hash(row.source) !== before) throw new BundleError('A file changed while moving. No successful move was acknowledged.');
+      await preserveAudioTimes(row.source, row.destination);
     }
     for (const [index, row] of pairs.entries()) { inject?.('remove', index); if (await hash(row.source) !== expected.get(row.source) || await hash(row.destination) !== expected.get(row.source)) throw new BundleError('A source or destination changed before removal. Its current bytes were kept.'); await fs.promises.unlink(row.source); removed.push(row); }
     for(const row of pairs)if(await hash(row.destination)!==expected.get(row.source))throw new BundleError('A destination changed before acknowledgment. Review the retained files.');
   } catch (error) {
     const remaining: { original: string; backup: string; error: string }[] = [];
     for (const row of removed.reverse()) {
-      try { if(await hash(row.destination)!==expected.get(row.source))throw new Error('Backup changed; original could not be safely restored.');await fs.promises.copyFile(row.destination, row.source, fs.constants.COPYFILE_EXCL); }
+      try {
+        if (await hash(row.destination) !== expected.get(row.source)) throw new Error('Backup changed; original could not be safely restored.');
+        await fs.promises.copyFile(row.destination, row.source, fs.constants.COPYFILE_EXCL);
+        await preserveAudioTimes(row.destination, row.source);
+      }
       catch (restoreError) { remaining.push({ original: row.source, backup: row.destination, error: String(restoreError) }); }
     }
     if (!remaining.length) {

@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { config } from '../config.ts';
+import type { TranscriptionDocument } from '../types/transcription.ts';
 
 export const MAX_UPLOAD_BYTES = 80 * 1024 * 1024;
 
@@ -51,11 +52,14 @@ export function audioContentType(filePath: string): string {
 }
 
 /** Working audio next to a sidecar JSON (not `_original` / `_clean`). */
-export function findAudioForSidecar(jsonFile: string): string | null {
+export function findAudioForSidecar(
+  jsonFile: string, transcription?: Pick<TranscriptionDocument, 'audioEnhancement'>,
+): string | null {
   const parsed = path.parse(jsonFile);
   const base = path.join(parsed.dir, parsed.name);
   try {
-    const id = JSON.parse(fs.readFileSync(jsonFile, 'utf8'))?.audioEnhancement?.versionId;
+    const document = transcription ?? JSON.parse(fs.readFileSync(jsonFile, 'utf8'));
+    const id = document?.audioEnhancement?.versionId;
     if (typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id)) {
       const enhanced = `${base}_enhanced-${id}.wav`;
       // Missing enhanced audio must not silently play an older, differently timed file.

@@ -1,5 +1,6 @@
 import { ollanetIsConfigured } from './lib/ollanetReadyLib.ts';
 import express from 'express';
+import { readFileSync } from 'node:fs';
 import { audioRescueRoutes } from './audioRescueRoutes.ts';
 import { createTranscriptionBatchRoutes } from './transcriptionBatchRoutes.ts';
 import { getTranscriptionBatch } from './lib/transcriptionBatchLib.ts';
@@ -38,6 +39,8 @@ import { backfillEntryIds } from './lib/entryIdentityLib.ts';
 import { effectiveSettings } from './lib/settingsLib.ts';
 import { createTranscriptionSettingsRoutes } from './settingsRoutes.ts';
 import { rebuildJournalIndex } from './lib/journalService.ts';
+import { audioRevisionFor, passageRevisionsFor } from './lib/passageEvidenceLib.ts';
+import { listMoments, openMoment, removeMoment, saveMoment, SavedMomentError } from './lib/savedMomentLib.ts';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -52,6 +55,17 @@ function queryList(value: unknown): string[] {
 
 function queryFlag(value: unknown): boolean {
   return value === '1' || value === 'true' || value === true;
+}
+
+function momentHandler(run: (req: express.Request) => unknown) {
+  return (req: express.Request, res: express.Response) => {
+    try {
+      res.json(run(req));
+    } catch (error) {
+      if (error instanceof SavedMomentError) res.status(error.status).json({ error: error.message });
+      else res.status(500).json({ error: 'The saved moment operation could not be completed. Retry or reopen the recording.' });
+    }
+  };
 }
 
 function requireAllowedFile(req: express.Request, res: express.Response): string | null {
@@ -72,6 +86,10 @@ export const apiRoutes = [
   ...createTranscriptionSettingsRoutes(),
   ...audioRescueRoutes,
   ...createTranscriptionBatchRoutes(),
+  { path: '/notes/moments', method: 'GET', handler: momentHandler((req) => listMoments(req.query)) },
+  { path: '/notes/moments/open', method: 'GET', handler: momentHandler((req) => ({ moment: openMoment(req.query) })) },
+  { path: '/notes/moments', method: 'POST', handler: momentHandler((req) => ({ moment: saveMoment(req.body) })) },
+  { path: '/notes/moments/remove', method: 'POST', handler: momentHandler((req) => removeMoment(req.body)) },
   {path:'/tools/probe/mark',method:'POST',handler:async(req:express.Request,res:express.Response)=>{try{res.json(await markReviewedAudio(req.body?.files));}catch(error){res.status(409).json({error:String(error)});}}},
   {path:'/settings',method:'GET',handler:(_req:express.Request,res:express.Response)=>res.json(effectiveSettings())},
   {path:'/tools/index/rebuild',method:'POST',handler:async(_req:express.Request,res:express.Response)=>{try{const result=await rebuildJournalIndex([...new Set([...config.watch.roots,config.watch.browserDropFolder])],{embed:false});emitNotesIndex();res.json({ok:true,...result});}catch(error){res.status(409).json({error:String(error)});}}},
@@ -176,7 +194,16 @@ export const apiRoutes = [
       }
       let audioPath = allowed.path;
       if (audioPath.toLowerCase().endsWith('.json')) {
-        const sibling = findAudioForSidecar(audioPath);
+        const revision = typeof req.query.rev === 'string' ? req.query.rev : '';
+        let document;
+        if (revision) {
+          try { document = JSON.parse(readFileSync(audioPath, 'utf8')); } catch { /* The source changed. */ }
+          if (!document || audioRevisionFor(audioPath, document) !== revision) {
+            res.status(409).json({ error: 'Audio changed since opening this recording. Reopen it and try again.' });
+            return;
+          }
+        }
+        const sibling = findAudioForSidecar(audioPath, document);
         if (!sibling) {
           res.status(404).json({ error: 'no audio file next to that sidecar' });
           return;
@@ -355,7 +382,7 @@ export const apiRoutes = [
           res.status(404).json({ error: 'note not found' });
           return;
         }
-        res.json(note);
+        res.json({ ...note, passageContext: passageRevisionsFor(note.jsonFile, note.transcriptionJson) });
       } catch (error: any) {
         res.status(500).json({ error: error?.message || 'failed to read note' });
       }

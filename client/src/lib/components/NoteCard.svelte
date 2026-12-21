@@ -23,6 +23,8 @@
   export let playing = false;
   export let disambiguate = false;
   export let landCue = null;
+  export let passageRequest = null;
+  export let saveMoment = null;
 
   const dispatch = createEventDispatcher();
   let tagDraft = '';
@@ -32,6 +34,13 @@
   let audioRestored = false;
   let card;
   let landedFor = '';
+  let landedRequest = null;
+  let sourceNotice = '';
+  let momentFeedback = '';
+  let momentError = '';
+  let momentSaving = false;
+  let resumeAt = null;
+  let playAttempt = 0;
   let copiedSegment = '';
   let copyError = '';
   let copyTimer;
@@ -67,7 +76,10 @@
   let lastAudioVersion = null;
   $: audioVersion = transcription.transcriptionJson?.audioEnhancement?.versionId || 'source';
   $: if (lastAudioVersion !== audioVersion) {
-    if (lastAudioVersion !== null) { audioElement?.pause(); audioRestored = false; savedTime = 0; playTime = 0; }
+    if (lastAudioVersion !== null) {
+      audioElement?.pause(); audioRestored = false; savedTime = 0; playTime = 0;
+      clearTimeout(playWaitTimer); pendingSeek = null; resumeAt = null; playAttempt += 1;
+    }
     lastAudioVersion = audioVersion;
   }
   let moreButton;
@@ -132,6 +144,13 @@
     dispatch('retry', transcription.jsonFile);
   }
   $: passages = transcriptPassages(transcription.transcriptionJson, original);
+  $: resultEvidence = transcription.evidence;
+  $: resultReference = resultEvidence?.kind === 'passage' ? resultEvidence.reference : null;
+  $: requestedReference = passageRequest?.reference;
+  $: activeSource = original ? 'original' : 'readable';
+  $: activePassage = matchPassage(passages, activeSource, requestedReference, transcription.passageContext, transcription.transcriptionJson?.entryId);
+  $: activePlayback = activePassage >= 0 && canPlayReference(requestedReference, transcription.passageContext ?? null)
+    ? requestedReference : null;
   $: if (matchCursor >= findMatches.length) matchCursor = -1;
   $: fullText = transcriptCopyText(transcription.transcriptionJson, original);
   $: findMatches = findQuery.trim() ? passages.flatMap((row, index) => {
@@ -176,8 +195,19 @@
   }
   function playbackFailed() { clearTimeout(playWaitTimer); pendingSeek = null; const code = audioElement?.error?.code; playError = code === 4 ? 'Audio is missing or unsupported. Reading and copying are still available.' : code === 3 ? 'This audio could not be decoded. Reading and copying are still available.' : code === 2 ? 'Audio could not load because of a network error. Reading and copying are still available.' : 'Audio could not play. Reading and copying are still available.'; }
   async function playAudio() {
-    try { playError = ''; await audioElement.play(); }
-    catch { if (audioElement?.error) playbackFailed(); else playError = 'Playback was blocked. Try Play audio or use the player controls.'; }
+    const attempt = ++playAttempt;
+    try {
+      playError = ''; await audioElement.play();
+      if (attempt === playAttempt) resumeAt = null;
+    } catch {
+      if (attempt !== playAttempt) return;
+      if (audioElement?.error) playbackFailed();
+      else playError = 'Playback was blocked. Try Play audio or use the player controls.';
+    }
+  }
+  function retryAudio() {
+    if (resumeAt !== null) setAudioPosition(resumeAt, true);
+    else void playAudio();
   }
   function updateAudio(event) {
     playTime = event.currentTarget.currentTime;
@@ -207,9 +237,20 @@
     window.addEventListener('dw-recording-started', pause);
     return () => { window.removeEventListener('resize', fitMore); reader?.removeEventListener('scroll', fitMore); window.removeEventListener('pointerdown', closeMore); window.removeEventListener('keydown', escapeMore); reader?.removeEventListener('wheel', manual); reader?.removeEventListener('touchstart', manual); reader?.removeEventListener('pointerdown', manual); reader?.removeEventListener('keydown', manual); window.removeEventListener('dw-recording-started', pause); };
   });
-  onDestroy(() => { clearTimeout(copyTimer); clearTimeout(playWaitTimer); audioElement?.pause(); });
+  onDestroy(() => { clearTimeout(copyTimer); clearTimeout(playWaitTimer); playAttempt += 1; audioElement?.pause(); });
   function chooseTab(tab) { detailTab = tab; dispatch('tab', { file: transcription.jsonFile, tab }); }
-  function selectEntry(event, tab) { dispatch('toggle', { file: transcription.jsonFile, keyboard: event.detail === 0, tab }); }
+  function selectEntry(event, tab) {
+    dispatch('toggle', {
+      file: transcription.jsonFile,
+      keyboard: event.detail === 0,
+      tab,
+      reference: tab ? undefined : resultReference || undefined,
+    });
+  }
+  function playResult(event) {
+    if (!event.isTrusted || !canPlayReference(resultReference)) return;
+    dispatch('toggle', { file: transcription.jsonFile, keyboard: event.detail === 0, reference: resultReference, play: true });
+  }
   function restoreAudio(event) {
     const audio = event.currentTarget;
     audio.playbackRate = Number(speed);
@@ -219,7 +260,9 @@
       audio.currentTime = Math.min(Math.max(0, savedTime), audioDuration ?? savedTime);
     }
     if (pendingSeek !== null) {
-      clearTimeout(playWaitTimer); audio.currentTime = Math.min(pendingSeek, audioDuration ?? pendingSeek); pendingSeek = null; void playAudio();
+      const seek = pendingSeek;
+      clearTimeout(playWaitTimer); pendingSeek = null;
+      seekToMoment(seek);
     }
   }
 
@@ -248,8 +291,8 @@
     return `${oneLine.slice(0, limit)}…`;
   }
 
-  function audioUrl(jsonFile, version = 'source') {
-    return `/audio?file=${encodeURIComponent(jsonFile)}&version=${version}`;
+  function audioUrl(jsonFile, version = 'source', revision) {
+    return `/audio?file=${encodeURIComponent(jsonFile)}&version=${version}${revision ? `&rev=${encodeURIComponent(revision)}` : ''}`;
   }
 
   function audioDownloadUrl(jsonFile) {
@@ -285,9 +328,74 @@
 
   function playCue(event, cue) {
     if (!event?.isTrusted || event.type !== 'click' || !cueHasTime(cue) || !audioElement) return;
-    playError = ''; pendingSeek = Math.max(0, cue.start); audioRestored = true;
-    if (audioElement.readyState >= 1) { audioElement.currentTime = Math.min(pendingSeek, Number.isFinite(audioElement.duration) ? audioElement.duration : pendingSeek); pendingSeek = null; void playAudio(); }
-    else { clearTimeout(playWaitTimer); playWaitTimer = setTimeout(playbackFailed, 10000); audioElement.load(); }
+    setAudioPosition(cue.start, true);
+  }
+
+  function setAudioPosition(seconds, play) {
+    if (!audioElement || !Number.isFinite(seconds) || seconds < 0) return;
+    clearTimeout(playWaitTimer); playAttempt += 1;
+    if (!play) audioElement.pause();
+    const seek = { seconds, play };
+    playError = ''; pendingSeek = seek; resumeAt = play ? seconds : null; audioRestored = true;
+    if (audioElement.readyState >= 1) { pendingSeek = null; seekToMoment(seek); }
+    else { playWaitTimer = setTimeout(playbackFailed, 10000); audioElement.load(); }
+  }
+
+  function seekToMoment({ seconds, play }) {
+    const duration = audioElement.duration;
+    if (Number.isFinite(duration) && seconds >= duration) {
+      playError = 'This moment is outside the available audio. Reading and copying are still available.';
+      resumeAt = null;
+      return;
+    }
+    audioElement.currentTime = seconds;
+    if (play) void playAudio();
+  }
+
+  function canPlayReference(reference, context) {
+    return !!reference?.audioRevision && cueHasTime(reference) && reference.start >= 0
+      && (reference.timing === 'exact' || reference.timing === 'estimated')
+      && (context === undefined || context?.audioRevision === reference.audioRevision);
+  }
+
+  function matchPassage(rows, source, reference, context, entryId) {
+    if (!reference || reference.source !== source || (reference.entryId && reference.entryId !== entryId)) return -1;
+    const currentRevision = context?.[source];
+    if (context && currentRevision !== reference.transcriptRevision) return -1;
+    const text = rows[reference.cueIndex]?.text;
+    if (typeof text !== 'string' || !Number.isInteger(reference.from) || !Number.isInteger(reference.to)
+      || reference.from < 0 || reference.to <= reference.from || reference.to > text.length) return -1;
+    if (typeof reference.quote === 'string') {
+      return text.slice(reference.from, reference.to) === reference.quote ? reference.cueIndex : -1;
+    }
+    return reference.transcriptRevision && currentRevision === reference.transcriptRevision ? reference.cueIndex : -1;
+  }
+
+  function passageMarkup(text, reference, find) {
+    if (!reference) return markEntryMatch(text, find);
+    const { from, to } = reference;
+    return markEntryMatch(text.slice(0, from), '') + '<mark>' + markEntryMatch(text.slice(from, to), '') + '</mark>' + markEntryMatch(text.slice(to), '');
+  }
+
+  async function savePassage(index) {
+    const text = String(passages[index]?.text || '');
+    if (!saveMoment || momentSaving || !text.trim()) return;
+    const reference = index === activePassage && requestedReference.quoteFingerprint
+      ? { ...requestedReference, quote: text.slice(requestedReference.from, requestedReference.to) }
+      : {
+        source: activeSource,
+        cueIndex: index,
+        quote: text,
+        transcriptRevision: transcription.passageContext?.[activeSource],
+        audioRevision: transcription.passageContext?.audioRevision,
+      };
+    momentSaving = true;
+    momentError = ''; momentFeedback = '';
+    try {
+      await saveMoment(transcription.jsonFile, reference);
+      momentFeedback = 'Moment saved';
+    } catch (error) { momentError = error?.message || 'Could not save this moment. Try again.'; }
+    finally { momentSaving = false; }
   }
 
   function cueActive(item, cue, index, current) {
@@ -329,7 +437,35 @@
   }
 
   function landTarget() {
-    if (!expanded || landCue == null) return;
+    if (!expanded) return;
+    if (!passageRequest && landedRequest) {
+      if (pendingSeek !== null) {
+        clearTimeout(playWaitTimer); pendingSeek = null; resumeAt = null;
+      }
+      landedRequest = null;
+    }
+    if (passageRequest) {
+      if (landedRequest === passageRequest || detailTab !== 'transcript' || !card) return;
+      const el = activePassage < 0 ? null : card.querySelector(`#cue-${activePassage}`);
+      if (activePassage >= 0 && !el) return;
+      landedRequest = passageRequest;
+      momentFeedback = ''; momentError = '';
+      sourceNotice = passageRequest.message || (requestedReference && !el
+        ? 'This passage has changed. Open the recording or search again for the current text.' : '');
+      if (el) {
+        scrollPassage(activePassage);
+        if (passageRequest.focus) el.focus({ preventScroll: true });
+      }
+      const playback = activePlayback || passageRequest.audioOnly;
+      if (canPlayReference(playback, transcription.passageContext ?? null)) {
+        setAudioPosition(playback.start, Boolean(passageRequest.play));
+      } else {
+        clearTimeout(playWaitTimer); pendingSeek = null; resumeAt = null;
+        if (passageRequest.play) sourceNotice ||= 'Audio at this moment is unavailable. You can still read the recording.';
+      }
+      return;
+    }
+    if (landCue == null) return;
     const key = `${transcription.jsonFile}:${landCue}`;
     if (landedFor === key) return;
     const el = card?.querySelector(`#cue-${landCue}`);
@@ -381,8 +517,15 @@
         {/if}
       </span>
       {#if !expanded}
-        <span class="preview">
-          {#if variant === 'hit' && query.trim()}
+        {#if resultReference}
+          <span class="result-source">{resultReference.source === 'original' ? 'Original' : 'Readable'} match · Open passage</span>
+        {:else if resultEvidence}
+          <span class="result-source">{{ title: 'Title match', filename: 'Filename match', tags: 'Tag match', distributed: 'Matches across the entry' }[resultEvidence.kind] || 'Entry match'}</span>
+        {/if}
+        <span class="preview" class:source-preview={resultReference}>
+          {#if resultReference}
+            {@html markEntryMatch(resultReference.quote, query)}
+          {:else if variant === 'hit' && query.trim()}
             {@html markPreview(
               preview(
                 transcription.snippet ||
@@ -412,6 +555,11 @@
     </button>
   </div>
 
+  {#if !expanded && canPlayReference(resultReference)}
+    <button type="button" class="dw-text-btn dw-with-icon result-play" data-play-match on:click={playResult}>
+      <AppIcon name="play" size={16}/>Play {resultReference.timing === 'estimated' ? 'around ' : ''}{formatTime(resultReference.start)}
+    </button>
+  {/if}
   {/if}
 
   {#if !expanded && mayDoCounts(transcription.transcriptionJson).mayDoTotalCount}
@@ -488,13 +636,16 @@
           <div class="menu-group"><button class="menu-action is-danger" disabled={busy} on:click={() => { closeActions(); dispatch('delete', transcription.jsonFile); }}><AppIcon name="trash"/><span>Move to Trash</span></button></div>
         </div></details>
       </div></div>
-      <div class="player-row"><audio bind:this={audioElement} data-position-restored={audioRestored} controls preload="metadata" on:loadedmetadata={restoreAudio} on:error={playbackFailed} src={audioUrl(transcription.jsonFile, audioVersion)} on:timeupdate={updateAudio} on:play={() => { for (const audio of document.querySelectorAll('audio')) if (audio !== audioElement) audio.pause(); }}></audio>
+      <div class="player-row"><audio bind:this={audioElement} data-position-restored={audioRestored} controls preload="metadata" on:loadedmetadata={restoreAudio} on:error={playbackFailed} src={audioUrl(transcription.jsonFile, audioVersion, transcription.passageContext?.audioRevision)} on:timeupdate={updateAudio} on:play={() => { for (const audio of document.querySelectorAll('audio')) if (audio !== audioElement) audio.pause(); }}></audio>
       <label class="speed">Speed<select value={speed} on:change={event => setSpeed(event.target.value)} aria-label="Playback speed">{#each ['0.75','1','1.25','1.5','2'] as value}<option value={value}>{value}×</option>{/each}</select></label><label class="follow"><input type="checkbox" bind:checked={followAudio} />Follow audio</label></div>
-      {#if playError}<p class="dw-error" role="alert">{playError} <button class="dw-text-btn" on:click={playAudio}>Play audio</button></p>{/if}
+      {#if playError}<p class="dw-error" role="alert">{playError} <button class="dw-text-btn" on:click={retryAudio}>Play audio</button></p>{/if}
+      {#if passageRequest && sourceNotice}<p class="source-notice dw-muted" role="status">{sourceNotice}</p>{/if}
+      {#if momentError || momentFeedback}<p class="source-notice" class:dw-error={momentError} role={momentError ? 'alert' : 'status'}>{momentError || momentFeedback}</p>{/if}
       {#if copiedSegment || copyError}<p role={copyError ? 'alert' : 'status'} class:dw-error={copyError} class:copy-success={!copyError}>{copyError || (copiedSegment === 'full' ? 'Transcript copied' : copiedSegment === 'selected' ? `${copiedSelectionCount} ${copiedSelectionCount === 1 ? 'passage' : 'passages'} copied` : 'Passage copied')}</p>{/if}
       {#if detailTab === 'transcript' && selectingPassages}<div class="passage-selection-bar" role="group" aria-label="Selected passages">
         <span role="status">{selectedPassages.length} selected</span>
         <button class="dw-btn-secondary dw-btn-compact" disabled={!selectedText || copyingSelection} on:click={copySelectedPassages}>{copyingSelection ? 'Copying…' : 'Copy selected'}</button>
+        {#if saveMoment && selectedPassages.length === 1}<button class="dw-text-btn dw-with-icon" disabled={busy || momentSaving} on:click={() => savePassage(selectedPassages[0])}><AppIcon name="bookmark" size={16}/>Save selected moment</button>{/if}
         <button class="dw-text-btn" disabled={selectedPassages.length === passages.length} on:click={() => { selectedPassages = passages.map((_, index) => index); selectionFallback = ''; copyError = ''; }}>Select all</button>
         <button class="dw-text-btn" on:click={clearPassageSelection}>Clear selection</button>
       </div>{/if}
@@ -557,12 +708,23 @@
         {/if}
       </div>{/if}
       {#each passages as cue, index}
-        <div class="cue-row" class:find-match={findMatches[matchCursor]?.index === index} class:passage-selected={selectedPassages.includes(index)} class:selection-mode={selectingPassages}>
+        {@const sourceMatch = index === activePassage}
+        {@const playbackCue = sourceMatch && activePlayback ? activePlayback : cue}
+        <div class="cue-row" class:find-match={findMatches[matchCursor]?.index === index} class:source-match={sourceMatch} class:moment-actions={saveMoment && !sourceMatch} class:passage-selected={selectedPassages.includes(index)} class:selection-mode={selectingPassages}>
           <label class="passage-select" title={`Select passage ${index + 1}`}><input type="checkbox" aria-label={`Select passage ${index + 1}`} checked={selectedPassages.includes(index)} on:change={event => selectPassage(index, event.currentTarget.checked)} /></label>
-          <div id={`cue-${index}`} class="cue" class:is-active={cueActive(transcription, cue, index, playTime)}>
-            {#if cueHasTime(cue)}<button class="cue-time" aria-label={`Play passage at ${formatTime(cue.start)}`} on:click={event => playCue(event, cue)}>{formatTime(cue.start)}</button>{:else}<span class="cue-time" aria-label="No timing available">—</span>{/if}
-            <div class="cue-text">{@html markEntryMatch(cue.text, findOpen ? findQuery : '')}</div>
+          <div id={`cue-${index}`} class="cue" class:is-active={cueActive(transcription, cue, index, playTime)} tabindex="-1">
+            {#if sourceMatch ? activePlayback : cueHasTime(cue)}
+              <button class="cue-time" aria-label={`Play passage ${playbackCue.timing === 'estimated' ? 'around' : 'at'} ${formatTime(playbackCue.start)}`} on:click={event => playCue(event, playbackCue)}>{playbackCue.timing === 'estimated' ? '≈' : ''}{formatTime(playbackCue.start)}</button>
+            {:else}<span class="cue-time" aria-label="Playback at this passage is unavailable">—</span>{/if}
+            <div class="cue-text">{@html passageMarkup(cue.text, sourceMatch ? requestedReference : null, findOpen ? findQuery : '')}</div>
           </div>
+          {#if saveMoment && String(cue.text || '').trim()}
+            {#if sourceMatch}
+              <div class="source-actions"><button type="button" class="dw-text-btn dw-with-icon" disabled={busy || momentSaving} on:click={() => savePassage(index)}><AppIcon name="bookmark" size={16}/>Save moment</button></div>
+            {:else}
+              <button type="button" class="segment-copy segment-save" aria-label={`Save passage ${index + 1} as a moment`} title="Save moment" disabled={busy || momentSaving} on:click={() => savePassage(index)}><AppIcon name="bookmark" size={16}/></button>
+            {/if}
+          {/if}
           <button class="segment-copy" aria-label="Copy passage" title="Copy passage" on:click={() => copySegment(cue.text, 'cue-' + index)}><AppIcon name={copiedSegment === 'cue-' + index ? 'check' : 'copy'} size={16}/></button>
         </div>
       {:else}<p class="dw-muted">No transcript text is available.</p>{/each}
@@ -586,6 +748,12 @@
   .detail-tabs span { white-space: nowrap; font-size: 0.7rem; }
   .note.is-selected { border-color: var(--dw-accent); background: rgb(245 158 11 / 0.08); }
   .maydo-badge { margin-top: 0.45rem; color: var(--dw-accent-bright); }
+  .result-source { display: block; margin: 6px 0 2px; color: var(--dw-text-muted); font-size: 11px; }
+  .result-play { font-size: 12px; margin-block: 4px; min-height: 32px; }
+  .source-match { outline: 1px solid var(--dw-accent); border-radius: 6px; }
+  .source-notice { margin: 4px 0; font-size: 12px; }
+  .source-actions { padding: 0 8px 4px; }
+  .source-actions button { min-height: 36px; }
   .cue-row { position: relative; padding-right: 76px; min-height: 44px; }
   .passage-select { position: absolute; right: 36px; top: 0.35rem; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; opacity: 0; cursor: pointer; border-radius: 6px; }
   .passage-select input { width: 18px; height: 18px; margin: 0; accent-color: var(--dw-accent); cursor: pointer; }
@@ -598,6 +766,8 @@
   .selection-fallback textarea { display: block; width: 100%; color: var(--dw-text); background: #27272a; border: 1px solid var(--dw-border); padding: 8px; }
   @media (hover: none), (pointer: coarse), (max-width: 959px) { .cue-row { padding-right: 96px; } .passage-select { opacity: 1; right: 46px; width: 44px; height: 44px; } .passage-selection-bar button { min-height: 44px; } }
   .segment-copy { position: absolute; top: 0.45rem; right: 0; opacity: 0; background: rgb(39 39 42); color: var(--dw-text); border: 1px solid var(--dw-border); border-radius: 0.35rem; padding: 0.2rem 0.45rem; cursor: pointer; font-size: 1rem; }
+  .cue-row.moment-actions { padding-right: 112px; }
+  .segment-save { right: 72px; }
   .cue-row:hover .segment-copy, .cue-row:focus-within .segment-copy { opacity: 1; }
   @media (hover: none) { .segment-copy { opacity: 1; } }
   .note {
@@ -677,6 +847,7 @@
     line-height: 1.45;
     color: rgb(161 161 170);
   }
+  .source-preview { -webkit-line-clamp: 3; }
 
   .star {
     flex-shrink: 0;
@@ -841,7 +1012,14 @@
   .original-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 12px; margin: 8px 0 12px; }
   .original-status span { flex: 1 1 280px; }
   .original-status button { min-height: 44px; }
-  @media (hover: none), (pointer: coarse), (max-width: 959px) { .segment-copy { opacity: 1; } button.cue-time, .segment-copy { min-width: 44px; min-height: 44px; } .reader-command-row { align-items: start; } }
+  @media (hover: none), (pointer: coarse), (max-width: 959px) {
+    .segment-copy { opacity: 1; }
+    button.cue-time, .segment-copy { min-width: 44px; min-height: 44px; }
+    .result-play, .source-actions button { min-height: 44px; }
+    .cue-row.moment-actions { padding-right: 96px; }
+    .moment-actions .segment-save { display: none; }
+    .reader-command-row { align-items: start; }
+  }
   @media (max-width: 599px) {
     .detail-tabs { gap: 2px; }
     .detail-tabs button { gap: 4px; padding-inline: 6px; font-size: 12px; }
