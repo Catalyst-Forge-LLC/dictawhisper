@@ -11,6 +11,7 @@ import { assertEntryWritable, withEntryOperation } from './entryOperationLib.ts'
 import { isSkippedWatchPath } from './fileSettleLib.ts';
 import { ensureEntryId } from './entryIdentityLib.ts';
 import { activity, isWorkingStage } from './activityLib.ts';
+import { applyFollowUpCaptureMetadata } from './followUpLib.ts';
 import { emitTranscription, emitNotesIndex } from './transcriptionLib.ts';
 import { writeEntryJson } from './entryBundleLib.ts';
 import { BARK_MODEL, runBark, barkAvailability } from './barkLib.ts';
@@ -337,6 +338,7 @@ export class AudioRescueService {
         writeEntryJson(owned(current.root, job.id, 'previous.json'), JSON.stringify(fresh, null, 2));
         next.audioEnhancement = { versionId: job.id, preset: job.report.selectedPreset || job.preset, model, appliedAt: new Date().toISOString() };
         next.mayDos = fresh.mayDos?.map(row => ({ ...row, start: null, end: null }));
+        applyFollowUpCaptureMetadata(next, file);
         writeEntryJson(file, JSON.stringify(next, null, 2));
         job.phase = 'applied'; job.acceptedFingerprint = fingerprint(next); save(current.root, job);
         return { transcriptionFile: file, elapsed: next.elapsed };

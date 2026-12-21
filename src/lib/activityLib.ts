@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import type { FollowUpLink } from '../shared/followUp.ts';
 
 export type ActivityStage = 'waiting_for_file' | 'queued_transcription' | 'transcribing' | 'queued_cleanup' | 'cleaning' | 'extracting_maydos' | 'ready' | 'raw_only' | 'failed_transcription' | 'failed_cleanup' | 'failed_maydos' | 'interrupted';
 export type ActivityItem = {
   id: string; audioFile: string; jsonFile: string; stage: ActivityStage; updatedAt: number;
   createdAt: number; hasTranscript: boolean; originalName?: string; uploadId?: string;
+  followUp?: FollowUpLink;
   eligibleAt?: number; error?: string; reason?: string; resumeStage?: ActivityStage;
 };
 const unfinished = new Set<ActivityStage>(['waiting_for_file', 'queued_transcription', 'transcribing', 'queued_cleanup', 'cleaning', 'extracting_maydos']);

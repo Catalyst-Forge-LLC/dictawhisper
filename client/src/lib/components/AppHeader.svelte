@@ -9,6 +9,8 @@
   export let connected = false;
   export let workingCount = 0;
   export let failureCount = 0;
+  let recorder;
+  export function prepareFollowUp(target) { return recorder?.prepareFollowUp(target); }
 </script>
 
 <header class="dw-header">
@@ -25,7 +27,7 @@
       </span>
     </div>
     <div class="tools">
-      <AudioRecorder {connected} on:accepted on:openentry on:activity />
+      <AudioRecorder bind:this={recorder} {connected} on:accepted on:openentry on:activity />
       <button class="dw-btn-secondary dw-btn-compact" on:click={() => dispatch('activity')} aria-label={`Activity${workingCount ? ', ' + workingCount + ' in progress' : ''}${failureCount ? ', ' + failureCount + ' need attention' : ''}`}><AppIcon name="activity" size={16}/><span>Activity</span>{#if failureCount}<span class="activity-count dw-tone-danger" aria-hidden="true">{failureCount}</span>{:else if workingCount}<span class="activity-count dw-tone-info" aria-hidden="true">{workingCount}</span>{/if}</button>
       <button type="button" class="dw-btn-secondary dw-btn-compact" data-settings-trigger on:click={() => dispatch('tools')}>
         <AppIcon name="settings" size={16}/>Settings

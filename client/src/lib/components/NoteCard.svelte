@@ -6,6 +6,7 @@
   import MayDoReview from './MayDoReview.svelte';
   import AudioImprovementDialog from './AudioImprovementDialog.svelte';
   import CleanupPreviewDialog from './CleanupPreviewDialog.svelte';
+  import RecordingChapters from './RecordingChapters.svelte';
   import { audioReviews } from '../audioReviewState.js';
   export let connected = false, saveMayDoStatus, extractMayDos;
   import { stageCopy } from '../activityState.js';
@@ -188,7 +189,7 @@
     const result = await copyTranscriptText(fullText, navigator.clipboard); copyError = result.error;
     if (!copyError) { copiedSegment = 'full'; clearTimeout(copyTimer); copyTimer = setTimeout(() => copiedSegment = '', 1500); }
   }
-  async function openFind() { findOpen = true; await tick(); findInput?.focus(); }
+  async function openFind() { if (detailTab !== 'transcript') chooseTab('transcript'); findOpen = true; await tick(); findInput?.focus(); }
   async function beginTitleEdit() { titleEditing = true; moreOpen = false; await tick(); titleInput?.focus(); titleInput?.select(); }
   function scrollPassage(index) {
     followAudio = false;
@@ -626,6 +627,9 @@
       <div class="reader-command-row">
       <div class="detail-tabs" role="group" aria-label="Entry sections">
         <button class="dw-with-icon" class:is-on={detailTab === 'transcript'} aria-pressed={detailTab === 'transcript'} on:click={() => chooseTab('transcript')}><AppIcon name="transcript" size={16}/>Transcript</button>
+        {#if fullText || detailTab === 'chapters'}
+          <button class="dw-with-icon" class:is-on={detailTab === 'chapters'} aria-pressed={detailTab === 'chapters'} on:click={() => chooseTab('chapters')}><AppIcon name="list" size={16}/>Chapters</button>
+        {/if}
         <button class="dw-with-icon" class:is-on={detailTab === 'maydos'} aria-pressed={detailTab === 'maydos'} data-maydos-tab on:click={() => chooseTab('maydos')} title="Count of Suggested and Selected actions; all saved actions are available here"><AppIcon name="maydos" size={16}/>MayDos <span>{activeMayDoCount(transcription.transcriptionJson)} / {mayDoCounts(transcription.transcriptionJson).mayDoTotalCount}</span>{#if transcription.transcriptionJson?.mayDoError} !{/if}</button>
         <button class="dw-with-icon" class:is-on={detailTab === 'tags'} aria-pressed={detailTab === 'tags'} on:click={() => chooseTab('tags')}><AppIcon name="tags" size={16}/>Tags <span>{tags.length}</span></button>
       </div>
@@ -686,6 +690,11 @@
       {#if detailTab === 'transcript'}<TranscriptionQuality quality={transcription.transcriptionJson?.transcriptionQuality} segments={transcription.transcriptionJson?.segments || []} audio={audioElement} improve={openAudioReview} on:listen={() => { followAudio = false; pendingSeek = null; audioRestored = true; }}/>{/if}
       {#if detailTab === 'maydos'}
       <MayDoReview json={transcription.transcriptionJson} file={transcription.jsonFile} {connected} saveStatus={saveMayDoStatus} extract={extractMayDos} playSource={playCue} on:configure={() => dispatch('configurecleanup')} />
+      {:else if detailTab === 'chapters'}
+      {#key transcription.jsonFile}
+        <RecordingChapters file={transcription.jsonFile} {connected} passageContext={transcription.passageContext}
+          on:passage={event => dispatch('chapterpassage', event.detail)} on:configure={() => dispatch('configurecleanup')}/>
+      {/key}
       {:else if detailTab === 'tags'}
   {#if tags.length}
     <div class="note-tags">

@@ -4,6 +4,7 @@ import path from 'path';
 import { mayDoExtractionState } from './mayDoLib.ts';
 import fs from 'fs';
 import { ensureEntryId } from './entryIdentityLib.ts';
+import { applyFollowUpCaptureMetadata } from './followUpLib.ts';
 import { assertEntryWritable, entryOperationPending } from './entryOperationLib.ts';
 import type { Server as SocketIOServer, Socket } from 'socket.io';
 import z from 'zod';
@@ -346,6 +347,7 @@ export function recordAudioFailure(transcriptionFile: string, error: unknown): v
   const json = (readSidecar(transcriptionFile) || {}) as TranscriptionDocument;
   json.audioError = message.slice(0, 500);
   json.cleanupSkipped = true;
+  applyFollowUpCaptureMetadata(json, transcriptionFile);
   fs.writeFileSync(transcriptionFile, JSON.stringify(json, null, 2), { encoding: 'utf-8' });
   transcriptions[transcriptionFile] = json;
   indexSidecar(transcriptionFile);
@@ -464,7 +466,12 @@ function enqueueTranscription(file: string, options: ProcessOptions = {}) {
       const elapsed = result?.elapsed ?? result?.result?.elapsed ?? _err?.result?.elapsed;
       const originalName = activity.find(transcriptionFile)?.originalName;
       const document = readSidecar(transcriptionFile);
-      if (document) { ensureEntryId(document); if(originalName) document.originalFilename=originalName; fs.writeFileSync(transcriptionFile,JSON.stringify(document,null,2),'utf8'); }
+      if (document) {
+        ensureEntryId(document);
+        applyFollowUpCaptureMetadata(document, transcriptionFile);
+        if (originalName) document.originalFilename = originalName;
+        fs.writeFileSync(transcriptionFile, JSON.stringify(document, null, 2), 'utf8');
+      }
       enqueueProcessing(file, elapsed);
     }
   );

@@ -53,6 +53,7 @@
             {#if Number.isFinite(moment.start) && moment.timing !== 'unavailable' && !moment.audioStale}
               <button class="dw-text-btn dw-with-icon" data-play-moment disabled={!connected || Boolean(busy)} on:click={() => dispatch('openmoment', { moment, play: true })}><AppIcon name="play" size={14}/>{moment.timing === 'estimated' ? 'Play around ' : 'Play '}{clock(moment.start)}</button>
             {/if}
+            <button class="dw-text-btn dw-with-icon" disabled={!connected || Boolean(busy)} on:click={() => dispatch('followup', moment)}><AppIcon name="mic" size={14}/>Record follow-up</button>
             <button class="dw-text-btn" aria-label={`Remove saved moment from ${moment.label || moment.title || 'recording'}`} disabled={!connected || Boolean(busy)} on:click={() => dispatch('remove', moment)}>Remove</button>
           </div>
         </li>

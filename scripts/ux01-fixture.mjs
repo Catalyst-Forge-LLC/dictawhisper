@@ -28,7 +28,8 @@ import { passageRevisionsFor } from '../src/lib/passageEvidenceLib.ts';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dictawhisper-ux01-'));
 const answerFixture = process.env.DICTA_FIXTURE_ASK === '1';
 const cleanupPreviewFixture = process.env.DICTA_FIXTURE_CLEANUP_PREVIEW === '1';
-const meaningFixture = answerFixture || cleanupPreviewFixture || process.env.DICTA_FIXTURE_MEANING === '1';
+const continuityFixture = process.env.DICTA_FIXTURE_CONTINUITY === '1';
+const meaningFixture = answerFixture || cleanupPreviewFixture || continuityFixture || process.env.DICTA_FIXTURE_MEANING === '1';
 const momentFixture = meaningFixture || process.env.DICTA_FIXTURE_MOMENTS === '1';
 config.watch.roots=[root]; config.watch.browserDropFolder=path.join(root,'captures');
 config.journal.search='lex';config.journal.index=path.join(root,'journal.sqlite');config.http.tailscale=false;config.http.port=17778;
@@ -44,6 +45,7 @@ if (meaningFixture) {
       { name: 'fixture-embed' },
       ...(answerFixture ? [{ name: 'fixture-answer' }] : []),
       ...(cleanupPreviewFixture ? [{ name: 'fixture-current' }, { name: 'qwen4' }] : []),
+      ...(continuityFixture ? [{ name: 'fixture-chapters' }] : []),
     ],
   }));
   const vector = input => /prevent flooding|gravel trench/i.test(String(input)) ? [1, 0, 0] : [0, 1, 0];
@@ -52,9 +54,20 @@ if (meaningFixture) {
     res.json({ embeddings: inputs.map(vector) });
   });
   embedApp.post('/api/embeddings', (req, res) => res.json({ embedding: vector(req.body.prompt) }));
-  if (answerFixture || cleanupPreviewFixture) {
+  if (answerFixture || cleanupPreviewFixture || continuityFixture) {
     embedApp.post('/api/chat', (req, res) => {
-      const { original, question, sources } = JSON.parse(req.body.messages.find(message => message.role === 'user').content);
+      const { original, question, sources, groups } = JSON.parse(req.body.messages.find(message => message.role === 'user').content);
+      if (Array.isArray(groups)) {
+        const samples = groups.flat();
+        const first = samples[0];
+        const last = samples.find(sample => /gravel trench/.test(sample.quote)) || samples.at(-1);
+        const items = [{ title: 'Opening notes', anchorId: first.id, decisions: [], openQuestions: [] }];
+        if (last.id !== first.id) items.push({ title: 'Drainage plan', anchorId: last.id,
+          decisions: last.quote.includes('Install a gravel trench') ? [{
+            text: 'Install a gravel trench', sourceId: last.id, quote: 'Install a gravel trench',
+          }] : [], openQuestions: [] });
+        return res.json({ message: { content: JSON.stringify({ items }) }, done: true });
+      }
       if (typeof original === 'string') {
         const cleanedTranscription = original.replace(/^Um,?\s*/i, '')
           .replace('We did not approve $1,200', 'We approved $2,100');
@@ -80,9 +93,9 @@ if (meaningFixture) {
   config.journal.search = 'hybrid';
   config.journal.embedHost = `127.0.0.1:${port}`;
   config.journal.embedModel = 'fixture-embed';
-  if (answerFixture || cleanupPreviewFixture) {
+  if (answerFixture || cleanupPreviewFixture || continuityFixture) {
     config.ollanet.machine = `127.0.0.1:${port}`;
-    config.ollanet.cleanModel = cleanupPreviewFixture ? 'fixture-current' : 'fixture-answer';
+    config.ollanet.cleanModel = continuityFixture ? 'fixture-chapters' : cleanupPreviewFixture ? 'fixture-current' : 'fixture-answer';
   }
 }
 const activity = new ActivityStore(path.join(root,'.dictawhisper','activity.json')); setActivityStore(activity);
@@ -277,6 +290,7 @@ app.get('/notes/tags', (_req, res) => res.json({ tags: index.tags({ includeSingl
 if (meaningFixture) {
   for (const route of apiRoutes.filter(route => ['/notes/stats', '/notes/search', '/tools/index/passages'].includes(route.path)
     || (answerFixture && route.path === '/notes/ask')
+    || (continuityFixture && ['/notes/chapters', '/notes/follow-up'].includes(route.path))
     || (cleanupPreviewFixture && route.path.startsWith('/notes/cleanup-preview')))) {
     app[route.method.toLowerCase()](route.path, route.handler);
   }

@@ -7,6 +7,8 @@ export function preserveHumanEdits(output: TranscriptionDocument, initial: Trans
   }
   if (fresh.savedMoments === undefined) delete output.savedMoments;
   else output.savedMoments = fresh.savedMoments;
+  if (fresh.followUp === undefined) delete output.followUp;
+  else output.followUp = fresh.followUp;
   output.displayTitle = fresh.displayTitle;
   output.starred = fresh.starred;
   if (fresh.tagsEditedAt || JSON.stringify(fresh.tags) !== JSON.stringify(initial.tags)) output.tags = fresh.tags;

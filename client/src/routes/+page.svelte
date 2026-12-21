@@ -20,6 +20,7 @@
   let activityOpen=false, connected=false, haveConnected=false, entryIntent=null, activityReady=false;
   let activitySnapshot={items:[],epoch:'',revision:0}, connectionError='';
   let activityRequest=0;
+  let appHeader;
   async function refreshActivity(){ const request=++activityRequest;try{const res=await fetch('/notes/activity');if(!res.ok)throw new Error('Activity is unavailable.');const data=await res.json();if(request!==activityRequest)return;activitySnapshot=data;activityReady=true;connectionError='';}catch(error){connectionError=error.message;} }
   function openActivityEntry(item){ if(!item)return;entryIntent={...item,intentId:Date.now()};activityOpen=false; }
   onMount(()=>{
@@ -38,7 +39,7 @@
 </script>
 
 <div class="dw-app-shell">
-  <AppHeader {navigationOpen} {connected} workingCount={activitySnapshot.items.filter(working).length + (activitySnapshot.transcriptionBatch?.running ? 1 : 0)} failureCount={activitySnapshot.items.filter(failure).length + (activitySnapshot.transcriptionBatch?.failed || 0) + (activitySnapshot.transcriptionBatch?.review || 0)} on:activity={() => activityOpen=true} on:openentry={event=>openActivityEntry(event.detail)} on:accepted={refreshActivity} on:navigation={() => navigationOpen = !navigationOpen}
+  <AppHeader bind:this={appHeader} {navigationOpen} {connected} workingCount={activitySnapshot.items.filter(working).length + (activitySnapshot.transcriptionBatch?.running ? 1 : 0)} failureCount={activitySnapshot.items.filter(failure).length + (activitySnapshot.transcriptionBatch?.failed || 0) + (activitySnapshot.transcriptionBatch?.review || 0)} on:activity={() => activityOpen=true} on:openentry={event=>openActivityEntry(event.detail)} on:accepted={refreshActivity} on:navigation={() => navigationOpen = !navigationOpen}
     on:help={() => {
       helpOpen = !helpOpen;
       if (helpOpen) toolsOpen = false;
@@ -50,7 +51,7 @@
   />
   {#if !connected}<p class="connection-notice" role="status">{haveConnected?'Connection lost · Reconnecting.':'Connecting.'} Saved transcripts stay available; writes wait for connection. <button class="dw-text-btn" on:click={()=>socket.connect()}>Reconnect</button></p>{/if}
   <main class="dw-main">
-    <Transcriptions {socket} {connected} {entryIntent} {activityReady} {passageSettingsVersion} activityItems={activitySnapshot.items} mayDoJob={activitySnapshot.mayDoBackfill} on:backfill={() => backfillOpen = true} on:configurecleanup={() => {settingsSection='Cleanup and MayDos';toolsOpen=true;}} on:configuresearch={() => {settingsSection='Search';toolsOpen=true;}} on:opentrash={() => {settingsSection='Data and maintenance';toolsOpen=true;}} on:help={() => helpOpen=true} on:maintenance={() => {settingsSection='Data and maintenance';toolsOpen=true;}} bind:noteFilter bind:navigationOpen />
+    <Transcriptions {socket} {connected} {entryIntent} {activityReady} {passageSettingsVersion} activityItems={activitySnapshot.items} mayDoJob={activitySnapshot.mayDoBackfill} on:followup={event => appHeader?.prepareFollowUp(event.detail)} on:backfill={() => backfillOpen = true} on:configurecleanup={() => {settingsSection='Cleanup and MayDos';toolsOpen=true;}} on:configuresearch={() => {settingsSection='Search';toolsOpen=true;}} on:opentrash={() => {settingsSection='Data and maintenance';toolsOpen=true;}} on:help={() => helpOpen=true} on:maintenance={() => {settingsSection='Data and maintenance';toolsOpen=true;}} bind:noteFilter bind:navigationOpen />
   </main>
   <ActivityDrawer bind:open={activityOpen} snapshot={activitySnapshot} loadError={connectionError} {connected} on:refresh={refreshActivity} on:openentry={event=>openActivityEntry(event.detail)} />
   <HelpDrawer bind:open={helpOpen} on:settings={()=>{settingsSection='General';toolsOpen=true;}} />

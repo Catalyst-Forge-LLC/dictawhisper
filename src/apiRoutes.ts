@@ -27,7 +27,7 @@ import { config } from './config.ts';
 import { resolveWhisperModel } from './lib/whisperLib.ts';
 import { getHealthReport } from './lib/healthLib.ts';
 import { resolveAllowedPath } from './lib/pathAllowLib.ts';
-import { audioContentType, findAudioForSidecar, saveUploadedAudio, audioExtensions, MAX_UPLOAD_BYTES } from './lib/audioLib.ts';
+import { audioContentType, detectAudioExtension, findAudioForSidecar, saveUploadedAudio, audioExtensions, MAX_UPLOAD_BYTES } from './lib/audioLib.ts';
 import { contentDisposition } from './lib/downloadLib.ts';
 import { applyConsolidateGroups, buildConsolidatePlan } from './lib/tagConsolidateLib.ts';
 import { resolveHeldFile, requestAudioProcessing, type HoldingAction } from './lib/organizationLib.ts';
@@ -46,6 +46,8 @@ import { listMoments, openMoment, removeMoment, saveMoment, SavedMomentError } f
 import { noteSearchOptions, queryFlag } from './lib/noteSearchParams.ts';
 import { createJournalAnswerRoutes } from './journalAnswerRoutes.ts';
 import { cleanupPreviewRoutes } from './cleanupPreviewRoutes.ts';
+import { createJournalChapterRoutes } from './journalChapterRoutes.ts';
+import { FollowUpError, prepareFollowUpUpload, resolveFollowUpTarget } from './lib/followUpLib.ts';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -82,11 +84,19 @@ export const apiRoutes = [
   ...audioRescueRoutes,
   ...createTranscriptionBatchRoutes(),
   ...createJournalAnswerRoutes(),
+  ...createJournalChapterRoutes(),
   ...cleanupPreviewRoutes,
   { path: '/notes/moments', method: 'GET', handler: momentHandler((req) => listMoments(req.query)) },
   { path: '/notes/moments/open', method: 'GET', handler: momentHandler((req) => ({ moment: openMoment(req.query) })) },
   { path: '/notes/moments', method: 'POST', handler: momentHandler((req) => ({ moment: saveMoment(req.body) })) },
   { path: '/notes/moments/remove', method: 'POST', handler: momentHandler((req) => removeMoment(req.body)) },
+  { path: '/notes/follow-up', method: 'GET', handler: (req: express.Request, res: express.Response) => {
+    try { res.json(resolveFollowUpTarget(req.query)); }
+    catch (error) {
+      if (error instanceof FollowUpError) res.status(error.status).json({ error: error.message });
+      else res.status(500).json({ error: 'The earlier recording could not be located. Reopen the library and try again.' });
+    }
+  } },
   {path:'/tools/probe/mark',method:'POST',handler:async(req:express.Request,res:express.Response)=>{try{res.json(await markReviewedAudio(req.body?.files));}catch(error){res.status(409).json({error:String(error)});}}},
   {path:'/settings',method:'GET',handler:(_req:express.Request,res:express.Response)=>res.json(effectiveSettings())},
   {
@@ -544,11 +554,19 @@ export const apiRoutes = [
         const previous = uploadId ? activity.byUpload(uploadId) : undefined;
         if (previous) { res.status(202).json({ok:true,saved:true,file:previous.audioFile,item:previous}); return; }
         try {
+          const followUpRequest = req.body?.followUp;
+          if (followUpRequest !== undefined && !uploadId) {
+            throw new FollowUpError(400, 'This linked recording needs an upload identity. Retry saving it from the recorder.');
+          }
+          if (followUpRequest !== undefined && !detectAudioExtension(uploaded.buffer)) {
+            throw new FollowUpError(400, 'Choose a supported audio recording before linking a follow-up.');
+          }
+          const followUp = prepareFollowUpUpload(followUpRequest);
           const saved = saveUploadedAudio(uploaded.buffer, uploaded.originalname, clipName || undefined);
-          const item = activity.update(saved, 'waiting_for_file', { originalName: uploaded.originalname, uploadId: uploadId || undefined });
+          const item = activity.update(saved, 'waiting_for_file', { originalName: uploaded.originalname, uploadId: uploadId || undefined, followUp });
           void process(saved, { force: true });
           res.status(202).json({ ok: true, saved: true, file: saved, item });
-        } catch(error) { res.status(400).json({error:error instanceof Error ? error.message : 'Audio could not be saved.'}); }
+        } catch(error) { res.status(error instanceof FollowUpError ? error.status : 400).json({error:error instanceof Error ? error.message : 'Audio could not be saved.'}); }
       });
     },
   },

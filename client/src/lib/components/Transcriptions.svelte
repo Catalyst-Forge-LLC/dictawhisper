@@ -19,6 +19,7 @@
   import EntryReader from './EntryReader.svelte';
   import JournalAsk from './JournalAsk.svelte';
   import SavedMoments from './SavedMoments.svelte';
+  import FollowUpSource from './FollowUpSource.svelte';
   import { entryPresentation } from '../entryPresentation.js';
   import { passageSearchNotice } from '../passageSearchPresentation.js';
 
@@ -312,6 +313,14 @@
       if (navigation === navigationRequest) momentsError = error.message;
     } finally {
       if (momentBusy === key) momentBusy = '';
+    }
+  }
+
+  function recordFollowUp(moment) {
+    if (moment) {
+      dispatch('followup', { entryId: moment.entryId, momentId: moment.id, title: moment.title || moment.label || 'Saved moment', quote: moment.quote });
+    } else if (selectedNote && !selectedNote.transcriptionJson?._pending) {
+      dispatch('followup', { file: selectedFile, entryId: selectedNote.transcriptionJson?.entryId, title: entryPresentation(selectedNote).title });
     }
   }
 
@@ -841,7 +850,7 @@
       if (request !== detailRequest || selectedFile !== jsonFile) return;
       if (item && !item.hasTranscript) {
         pendingItem=item;
-        applyNote({jsonFile,transcriptionJson:{displayTitle:item.originalName || '',_pending:true}});
+        applyNote({jsonFile,transcriptionJson:{displayTitle:item.followUp?.subject || item.originalName || '',_pending:true}});
         return;
       }
       await hydrateNote(jsonFile);
@@ -1181,7 +1190,8 @@
       <SavedMoments bind:this={savedMoments} bind:open={momentsOpen} items={moments} {connected}
         loading={momentsLoading} hasMore={Boolean(momentCursor)} busy={momentBusy} error={momentsError} message={momentsMessage}
         on:load={() => loadMoments()} on:more={() => loadMoments(true)}
-        on:openmoment={event => openSavedMoment(event.detail)} on:remove={event => removeSavedMoment(event.detail)} />
+        on:openmoment={event => openSavedMoment(event.detail)} on:remove={event => removeSavedMoment(event.detail)}
+        on:followup={event => recordFollowUp(event.detail)} />
         {#if tagCloud.length}
     <details class="tags-card">
       <summary><span class="dw-with-icon"><AppIcon name="tags" size={16}/>Tags</span></summary>
@@ -1373,10 +1383,18 @@
             {#if detailError}<p class="dw-error" role="alert">{detailError}</p><button class="dw-btn-secondary" on:click={() => { void openEntry({ file: selectedFile, reference: selectedPassage }, { kind: 'none', keepFocus: true }); }}>Retry opening entry</button>
             {:else if detailLoading}<p class="dw-empty">Loading entry…</p>
             {:else if selectedNote}
+              {@const link = selectedNote.transcriptionJson?.followUp || selectedActivity?.followUp}
+              {#if link}{#key selectedFile}
+                <FollowUpSource {link} {connected} on:source={event => openEntry(event.detail, { focus: true })} />
+              {/key}{/if}
+              {#if !selectedNote.transcriptionJson?._pending}
+                <button class="follow-up-entry dw-text-btn dw-with-icon" disabled={!connected} on:click={() => recordFollowUp(selectedMoment)}><AppIcon name="mic" size={16}/>Record follow-up</button>
+              {/if}
               {#if selectedNote.transcriptionJson?._pending && selectedActivity}<PendingEntry item={selectedActivity} savedTime={readerState.time} on:time={event=>onAudioTime(selectedNote,event.detail)} />
               {:else}{#key selectedFile}
                 <NoteCard transcription={selectedNote} variant="detail" activityItem={selectedActivity} expanded={true} selected={true} query={searchQuery} {selectedTags} showRaw={Boolean(showRaw[selectedFile])} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} detailTab={readerState.tab} savedTime={readerState.time} on:tab={onReaderTab} saveDisplayTitle={saveTitle} {landCue} {passageRequest} {saveMoment} {connected} saveMayDoStatus={setMayDoStatus} extractMayDos={extractNoteMayDos} on:configurecleanup={() => dispatch('configurecleanup')} askEnabled={connected} on:ask={askRecording}
                               on:toggle={(event) => openEntry(event.detail)}
+            on:chapterpassage={event => openEntry(event.detail, { focus: true })}
             on:star={(event) => starNote(event.detail.jsonFile, event.detail.starred)}
             on:tag={(event) => toggleTag(event.detail)}
             on:savetags={(event) => saveTags(event.detail.jsonFile, event.detail.tags)}
@@ -1413,6 +1431,8 @@
 <style lang="scss">
   .trash-undo { position: fixed; z-index: 90; bottom: 16px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 14px; color: var(--dw-text); background:var(--dw-surface); border: 1px solid var(--dw-border); border-radius: 12px; box-shadow: 0 6px 24px #0008; }
   .tag-undo { bottom: 100px; }
+  .follow-up-entry { margin: 0 0 4px; }
+  @media (max-width: 959px), (pointer: coarse) { .follow-up-entry { min-height: 44px; } }
   .trash-undo button { min-height: 44px; }
 
   .paging-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; }

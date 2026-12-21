@@ -13,6 +13,7 @@ import type { TranscriptionDocument } from '../types/transcription.ts';
 import {getJournalIndex} from './journalIndexLib.ts';
 import { purgeAudioImprovementHistory } from './audioImprovementStorageLib.ts';
 import { purgeCleanupPreviewHistory } from './cleanupPreviewStorageLib.ts';
+import { promoteLegacyChapterCache, purgeJournalChapterCache } from './journalChapterLib.ts';
 
 type BundleFile = { original: string; stored: string; size: number; hash?: string };
 type Manifest = { version: 1; id: string; entryId: string; jsonFile: string; title: string; deletedAt: string; state: 'preparing' | 'trashed' | 'restoring' | 'restored' | 'rolled_back' | 'recovery_needed'; files: BundleFile[]; restoredJsonFile?: string; error?: string };
@@ -205,6 +206,7 @@ export async function restoreTrash(id: string, keepBoth = true) {
     for (const row of m.files) if (!row.hash || !fs.existsSync(row.stored) || await hash(row.stored) !== row.hash) throw new BundleError('A saved bundle file is missing or changed. Restore was not acknowledged.');
     m.state = 'restoring'; m.restoredJsonFile = preview.jsonFile; writeManifest(saved.directory, m);
     try { await transferBundle(pairs); m.state = 'restored'; m.restoredJsonFile = preview.jsonFile; writeManifest(saved.directory, m);
+      promoteLegacyChapterCache(m.jsonFile, m.entryId);
       relocateTranscription(m.jsonFile, preview.jsonFile); emitNotesIndex();
       return { ok: true, ...readTranscription(preview.jsonFile), entryId: m.entryId, conflicts: preview.conflicts };
     } catch(error) { m.state = m.files.every(row=>fs.existsSync(row.stored)) && pairs.every(row=>!fs.existsSync(row.destination)) ? 'trashed' : 'recovery_needed'; m.error = String(error); try { writeManifest(saved.directory,m); } catch {} throw new BundleError(String(error), { trashId: id }); }
@@ -217,6 +219,7 @@ export function purgeTrash(id: string, confirmation: unknown) {
   saved.manifest.files.forEach(row => { assertEntryWritable(row.original); assertEntryWritable(row.stored); });
   purgeAudioImprovementHistory(saved.manifest.entryId);
   purgeCleanupPreviewHistory(saved.manifest.entryId, saved.manifest.jsonFile);
+  purgeJournalChapterCache(saved.manifest.entryId, saved.manifest.jsonFile);
   checked(saved.directory); fs.rmSync(saved.directory, { recursive: true }); return { ok: true, id };
 }
 /** Reconcile interrupted receipts only when every retained byte is accounted for. */
@@ -232,7 +235,9 @@ export async function recoverTrash(id: string) {
       inspected.push({row,destination,stored,original});
     }
     if(inspected.every(row=>row.original)&&m.restoredJsonFile){
-      m.state='restored'; writeManifest(saved.directory,m); relocateTranscription(m.jsonFile,m.restoredJsonFile);emitNotesIndex();
+      m.state='restored'; writeManifest(saved.directory,m);
+      promoteLegacyChapterCache(m.jsonFile, m.entryId);
+      relocateTranscription(m.jsonFile,m.restoredJsonFile);emitNotesIndex();
       return {ok:true,state:m.state,...readTranscription(m.restoredJsonFile)};
     }
     if(inspected.every(row=>row.original)&&!m.files.some(row=>fs.existsSync(row.stored))){
@@ -250,10 +255,11 @@ export async function moveEntryBundle(jsonFile: string, destination: string, mut
   const pairs = files.map(source => ({ source, destination: remap(source, allowed.path, target.path) }));
   return withEntryOperation([...files,...pairs.map(row=>row.destination)], async () => {
     const original = fs.readFileSync(allowed.path,'utf8'), json = JSON.parse(original) as TranscriptionDocument;
-    ensureEntryId(json); mutate?.(json); const updated = JSON.stringify(json,null,2); writeEntryJson(allowed.path,updated);
+    const entryId = ensureEntryId(json); mutate?.(json); const updated = JSON.stringify(json,null,2); writeEntryJson(allowed.path,updated);
     try { if (!same(allowed.path,target.path)) await transferBundle(pairs);
       relocateTranscription(allowed.path,target.path); activity.relocate(allowed.path,target.path); emitNotesIndex();
       const note=readTranscription(target.path);if(!note)throw new BundleError('Moved transcript could not be read.');
+      promoteLegacyChapterCache(allowed.path, entryId);
       return { ok:true, oldJsonFile:allowed.path, ...note, entryId:json.entryId };
     } catch(error) {
       if(!same(allowed.path,target.path) && pairs.every(row=>!fs.existsSync(row.source)&&fs.existsSync(row.destination))) {

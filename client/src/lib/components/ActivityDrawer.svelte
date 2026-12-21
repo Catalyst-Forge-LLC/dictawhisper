@@ -76,7 +76,8 @@
     {#if !rows.length}<p class="dw-empty"><AppIcon name={currentView.icon}/><span>{currentView.empty}</span></p>{/if}
     {#each rows.slice(0,limit) as item (item.id)}
       <article>
-        <button class="entry-link" on:click={() => dispatch('openentry',item)}>{item.originalName || item.audioFile.split(/[\\/]/).pop()}<AppIcon name="chevron" size={16}/></button>
+        <button class="entry-link" on:click={() => dispatch('openentry',item)}>{item.followUp?.subject || item.originalName || item.audioFile.split(/[\\/]/).pop()}<AppIcon name="chevron" size={16}/></button>
+        {#if item.followUp}<p class="dw-muted">Follow-up to {item.followUp.momentId ? 'a saved moment' : 'a recording'}</p>{/if}
         <p class={'dw-status dw-tone-'+currentView.tone}><AppIcon name={currentView.icon} size={14}/>{stageCopy[item.stage] || item.stage}</p>
         {#if view==='working' && item.eligibleAt}<p class="dw-muted">Ready to check at {new Date(item.eligibleAt).toLocaleTimeString()} · about {Math.max(0,Math.ceil((item.eligibleAt-clock)/1000))}s remaining. New writes reset this wait.</p>{/if}
         {#if failure(item)}<p class="failure-reason">{item.error || item.reason}</p>
