@@ -30,7 +30,7 @@ function timingValue(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-function sourceRevision(passages: PlaybackCue[], source: PassageSource): string {
+export function sourceRevision(passages: PlaybackCue[], source: PassageSource): string {
   return hash(JSON.stringify([
     'passages-v1', source,
     ...passages.map(cue => [cue.text || '', timingValue(cue.start), timingValue(cue.end)]),

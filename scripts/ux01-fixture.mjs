@@ -26,16 +26,37 @@ import { parseMayDoFilter, parseMayDoStatusSet } from '../src/lib/mayDoLib.ts';
 import { passageRevisionsFor } from '../src/lib/passageEvidenceLib.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dictawhisper-ux01-'));
+const meaningFixture = process.env.DICTA_FIXTURE_MEANING === '1';
+const momentFixture = meaningFixture || process.env.DICTA_FIXTURE_MOMENTS === '1';
 config.watch.roots=[root]; config.watch.browserDropFolder=path.join(root,'captures');
 config.journal.search='lex';config.journal.index=path.join(root,'journal.sqlite');config.http.tailscale=false;config.http.port=17778;
 config.queues.transcription.active=false; config.queues.processing.active=false;
 config.whisper.promptTerms=[]; config.whisper.python='python'; config.ollanet.machine=''; config.ollanet.cleanModel='';
+let embeddingServer;
+if (meaningFixture) {
+  if (!process.env.OLLANET_CONFIG) throw new Error('Set OLLANET_CONFIG to an isolated fixture config with network discovery disabled.');
+  const embedApp = express();
+  embedApp.use(express.json());
+  embedApp.get('/api/tags', (_req, res) => res.json({ models: [{ name: 'fixture-embed' }] }));
+  const vector = input => /prevent flooding|gravel trench/i.test(String(input)) ? [1, 0, 0] : [0, 1, 0];
+  embedApp.post('/api/embed', (req, res) => {
+    const inputs = Array.isArray(req.body.input) ? req.body.input : [req.body.input];
+    res.json({ embeddings: inputs.map(vector) });
+  });
+  embedApp.post('/api/embeddings', (req, res) => res.json({ embedding: vector(req.body.prompt) }));
+  embeddingServer = createServer(embedApp);
+  await new Promise(resolve => embeddingServer.listen(0, '127.0.0.1', resolve));
+  const port = embeddingServer.address().port;
+  config.journal.search = 'hybrid';
+  config.journal.embedHost = `127.0.0.1:${port}`;
+  config.journal.embedModel = 'fixture-embed';
+}
 const activity = new ActivityStore(path.join(root,'.dictawhisper','activity.json')); setActivityStore(activity);
 const notes = new Map();
 const requests = [];
 const statuses = ['suggested', 'selected', 'done', 'dismissed'];
 const text = Array.from({ length: 100 }, (_, i) => `Passage ${i + 1}. Kitchen repair planning and a shared fixture journal. This is sample speech for testing reader position and navigation.`).join('\n\n');
-for (let i = 0; i < 200; i++) {
+for (const i of meaningFixture ? [191, 194, 197] : Array.from({ length: 200 }, (_, index) => index)) {
   const year = ['2010', '2025', '2026'][Math.floor(i / 67)];
   const day = `${year}-09-${String(i % 28 + 1).padStart(2, '0')}`;
   const file = path.join(root, year, '09', `${day}_Fixture ${String(i).padStart(3, '0')}${i === 199 ? ' A very long entry title about kitchen renovation and shared planning with enough detail to wrap across multiple lines on every reading pane' : ''}.json`);
@@ -57,7 +78,7 @@ for (let i = 0; i < 200; i++) {
     json.playbackCues = json.cleanedTranscription.split('\n\n').map((text,n) => ({text,start:n*5,end:n*5+5}));
   }
   if (i === 198) { delete json.cleanedTranscription; delete json.playbackCues; json.text = 'Original-only fixture text. Copying and reading work without cleanup.'; }
-  if (process.env.DICTA_FIXTURE_MOMENTS === '1' && i === 191) {
+  if (momentFixture && i === 191) {
     json.displayTitle = 'Garage source fixture';
     json.segments = [
       { text: 'I looked at the back step first.', start: 0, end: 3 },
@@ -70,12 +91,20 @@ for (let i = 0; i < 200; i++) {
       { text: 'The drain needs a new bracket.', start: 6, end: 9 },
     ];
   }
-  if (process.env.DICTA_FIXTURE_MOMENTS === '1' && i === 194) {
+  if (momentFixture && i === 194) {
     json.displayTitle = 'Long source fixture';
     json.text = `${text}\n\nPut the copper escutcheon under the back shelf.`;
     json.cleanedTranscription = json.text;
     json.playbackCues = [...json.playbackCues,
       { text: 'Put the copper escutcheon under the back shelf.', start: 2099, end: 2103 }];
+    if (meaningFixture) {
+      json.displayTitle = 'Garden recording fixture';
+      json.segments = [...json.playbackCues.slice(0, -1),
+        { text: 'Rainwater collects behind the retaining wall. Install a gravel trench to carry it downhill.', start: 85, end: 89 }];
+      json.text = json.segments.map(segment => segment.text).join('\n\n');
+      delete json.cleanedTranscription;
+      delete json.playbackCues;
+    }
   }
   if (i === 193 && process.env.DICTA_FIXTURE_PARAGRAPHS === '1') {
     const sentences = Array.from({length:26}, (_,n) => `Planning step ${n+1} is to review the kitchen measurements before ordering materials.`);
@@ -121,7 +150,10 @@ let fixtureTime = Date.now();
 const index = new JournalIndex(path.join(root, 'journal.sqlite'), { now: () => fixtureTime });
 setJournalIndex(index);index.rebuildFromRoots([root]);
 for(const [file,note] of notes)transcriptions[file]=note.transcriptionJson;
-index.ensureVec(2, 'fixture'); for (const row of index.rowsNeedingEmbed()) index.putEmbedding(row.rowid, [1, 0]);
+if (!meaningFixture) {
+  index.ensureVec(2, 'fixture');
+  for (const row of index.rowsNeedingEmbed()) index.putEmbedding(row.rowid, [1, 0]);
+}
 const app = express();
 app.use(express.json());
 // Persist model choices only inside this fixture, never in the operator's config.
@@ -197,6 +229,11 @@ app.get('/tools/probe',(_req,res)=>res.json({running:false}));
 app.get('/notes/index', (req, res) => res.json({ notes: index.list({ all: req.query.all === '1', folder: req.query.folder }), paged: false }));
 app.get('/notes/years', (_req, res) => res.json({ years: index.years() }));
 app.get('/notes/tags', (_req, res) => res.json({ tags: index.tags({ includeSingletons: true }) }));
+if (meaningFixture) {
+  for (const route of apiRoutes.filter(route => ['/notes/stats', '/notes/search', '/tools/index/passages'].includes(route.path))) {
+    app[route.method.toLowerCase()](route.path, route.handler);
+  }
+}
 app.get('/notes/stats', (_req, res) => res.json(index.stats()));
 app.get('/notes/search', (req, res) => {
   try {
@@ -213,7 +250,7 @@ app.get('/notes/search', (req, res) => {
 app.get('/note', (req, res) => {
   const note = fs.existsSync(String(req.query.file)) ? (notes.get(req.query.file)||readTranscription(String(req.query.file))) : null;
   if(note) {
-    const currentCues = process.env.DICTA_FIXTURE_PARAGRAPHS === '1' || process.env.DICTA_FIXTURE_MOMENTS === '1';
+    const currentCues = process.env.DICTA_FIXTURE_PARAGRAPHS === '1' || momentFixture;
     note.transcriptionJson = currentCues ? readTranscription(note.jsonFile).transcriptionJson : JSON.parse(fs.readFileSync(note.jsonFile,'utf8'));
     note.transcriptionJson.mayDoState=mayDoExtractionState(note.transcriptionJson);
     note.passageContext = passageRevisionsFor(note.jsonFile, note.transcriptionJson);
@@ -240,9 +277,16 @@ wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
 wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
 wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
 const fixtureAudio=path.join(root,'fixture-audio.wav');fs.writeFileSync(fixtureAudio,wav);
-if (process.env.DICTA_FIXTURE_MOMENTS === '1') {
-  const playable = [...notes.keys()].find(file => file.endsWith('Fixture 191.json'));
-  if (playable) fs.copyFileSync(fixtureAudio, playable.slice(0, -5) + '.wav');
+if (momentFixture) {
+  for (const playable of [...notes.keys()].filter(file => file.endsWith('Fixture 191.json') || (meaningFixture && file.endsWith('Fixture 194.json')))) {
+    fs.copyFileSync(fixtureAudio, playable.slice(0, -5) + '.wav');
+  }
+  const productionAudio = apiRoutes.find(route => route.path === '/audio' && route.method === 'GET');
+  app.get('/audio', (req, res, next) => {
+    const file = String(req.query.file);
+    return file.endsWith('Fixture 191.json') || (meaningFixture && file.endsWith('Fixture 194.json'))
+      ? productionAudio.handler(req, res) : next();
+  });
 }
 // Opt-in real FFmpeg preparation with deterministic ASR output; no GPU/model calls.
 // DICTA_FIXTURE_AUDIO_RESCUE=1 node --experimental-strip-types scripts/ux01-fixture.mjs
@@ -270,11 +314,6 @@ if (process.env.DICTA_FIXTURE_AUDIO_RESCUE === '1') {
   for (const route of createTranscriptionBatchRoutes(()=>batches)) app[route.method.toLowerCase()](route.path,route.handler);
   app.get('/audio', (req, res, next) => { const file = findAudioForSidecar(String(req.query.file || '')); if (file) res.sendFile(file); else next(); });
 }
-if (process.env.DICTA_FIXTURE_MOMENTS === '1') {
-  const productionAudio = apiRoutes.find(route => route.path === '/audio' && route.method === 'GET');
-  app.get('/audio', (req, res, next) => String(req.query.file).endsWith('Fixture 191.json')
-    ? productionAudio.handler(req, res) : next());
-}
 app.get('/audio', (req, res) => { if (String(req.query.file).includes('Fixture 197')) { res.status(404).json({ error: 'Missing fixture audio' }); return; } res.sendFile(fixtureAudio); });
 app.post('/__fixture/expire', (_req, res) => { fixtureTime += 60_001; res.json({ ok: true }); });
 app.get('/__fixture/events', (_req, res) => res.json({ root, requests }));
@@ -299,9 +338,9 @@ app.use(express.static(path.resolve('dist/ui')));
 app.use((_req, res) => res.sendFile(path.resolve('dist/ui/index.html')));
 const server = createServer(app);
 const io=new Server(server);setTranscriptionIo(io);activity.setEmitter(event=>io.emit('activity-change',event));io.on('connection',socket=>socket.emit('activity-snapshot',activity.snapshot()));
-server.listen(17778, '127.0.0.1', () => console.log('UX01 fixture: http://127.0.0.1:17778/ (204 isolated entries)'));
+server.listen(17778, '127.0.0.1', () => console.log(`UX01 fixture: http://127.0.0.1:17778/ (${notes.size} isolated entries)`));
 function stop() {
-  server.close(); index.close();
+  server.close(); embeddingServer?.close(); index.close();
   const resolved = path.resolve(root);
   if (resolved.startsWith(path.resolve(os.tmpdir()) + path.sep) && path.basename(resolved).startsWith('dictawhisper-ux01-')) {
     fs.rmSync(resolved, { recursive: true, force: true });

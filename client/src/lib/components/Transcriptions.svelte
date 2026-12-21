@@ -19,6 +19,7 @@
   import EntryReader from './EntryReader.svelte';
   import SavedMoments from './SavedMoments.svelte';
   import { entryPresentation } from '../entryPresentation.js';
+  import { passageSearchNotice } from '../passageSearchPresentation.js';
 
   const dispatch = createEventDispatcher();
   export let mayDoJob = null;
@@ -28,6 +29,7 @@
   export let activityItems = [];
   export let activityReady = false;
   export let entryIntent = null;
+  export let passageSettingsVersion = 0;
   let handledIntent=0, reconcilingPending=false, reconciledVersion='', pendingItem=null;
   export let noteFilter = 'all';
 
@@ -86,6 +88,7 @@
   let pagedIndex = false;
   let remoteHits = null;
   let entryPage = null;
+  let pagePassageSettingsVersion = 0;
   let pageParams = '';
   let moreBusy = false;
   let cursorExpired = false;
@@ -352,12 +355,17 @@
       starredOnly || mayDoFilter || mayDoStatuses.length || selectedTags.length || noteFilter === 'unreadable');
   }
 
-  function hasEmbeddings() {
-    return Number(journalMeta?.embedded || 0) > 0 && journalMeta?.search?.semantic !== false;
+  function journalSearchMode(meta) {
+    return meta?.search?.mode || (Number(meta?.embedded || 0) > 0 && meta?.search?.semantic !== false ? 'hybrid' : 'lex');
   }
 
   function effectiveSort() { return sortChoice || (searchQuery.trim() ? 'relevance' : 'recent'); }
-  function effectiveMode() { return modeChoice || (hasEmbeddings() ? 'hybrid' : 'lex'); }
+
+  async function switchSearchMode(mode) {
+    modeChoice = mode;
+    await tick();
+    searchInput?.focus({ preventScroll: true });
+  }
 
   function inboxState() {
     return { q: searchQuery, tags: selectedTags, view: libraryView, mayDos: mayDoFilter, mayDoStatuses,
@@ -455,7 +463,11 @@
     if (scope.starred) params.set('starred', '1');
     for (const field of ['since', 'until', 'year', 'month']) if (scope[field]) params.set(field, scope[field]);
     params.set('sort', effectiveSort());
-    if (q) params.set('mode', isFilenameQuery(q) ? 'lex' : effectiveMode());
+    if (q) {
+      const mode = isFilenameQuery(q) ? 'lex' : state.mode || (journalMeta && journalSearchMode(journalMeta));
+      // Before stats arrive, the server still knows its configured default.
+      if (mode) params.set('mode', mode);
+    }
     return params;
   }
 
@@ -463,6 +475,7 @@
     const request = ++filterRequest;
     const state = inboxState();
     const key = workspaceKey(state);
+    const requestedPassageSettingsVersion = passageSettingsVersion;
     inboxError = ''; requestBusy = true;
     searchController?.abort(); moreController?.abort(); moreRequest += 1; moreBusy = false;
     searchController = new AbortController();
@@ -470,6 +483,7 @@
       const params = searchParams(state);
       let data = await fetchJson(`/notes/search?${params}`, searchController.signal);
       if (request !== filterRequest) return;
+      const passageCoverage = data.passageCoverage;
       const wantedAnchor = pendingAnchor || session.anchors.get(key);
       const items = [...data.items];
       // Reconstruct only enough pages to restore a previously visited list position.
@@ -481,7 +495,9 @@
       }
       saveListAnchor();
       remoteHits = items.map(noteFromHit);
-      entryPage = data; pageParams = params.toString(); cursorExpired = false; moreError = '';
+      entryPage = { ...data, passageCoverage };
+      pagePassageSettingsVersion = requestedPassageSettingsVersion;
+      pageParams = params.toString(); cursorExpired = false; moreError = '';
       await resultsArrived(key);
     } catch (error) {
       if (request === filterRequest && error.name !== 'AbortError') inboxError = error.message || String(error);
@@ -501,7 +517,9 @@
       const anchor = saveListAnchor();
       const existing = new Set(remoteHits.map(note => note.jsonFile));
       remoteHits = [...remoteHits, ...data.items.map(noteFromHit).filter(note => !existing.has(note.jsonFile))];
-      entryPage = data;
+      // Report coverage at the time these results were ranked, even if another
+      // batch has completed by the time the next page arrives.
+      entryPage = { ...data, passageCoverage: entryPage?.passageCoverage };
       await tick(); await restoreList(anchor);
       if (keepPagingFocus && !data.hasMore) pagingComplete?.focus({ preventScroll: true });
       return true;
@@ -517,6 +535,16 @@
   async function refreshResults() {
     pendingAnchor = saveListAnchor();
     await runRemoteFilter();
+  }
+
+  async function refreshPassageMatches(event) {
+    if (requestBusy) return;
+    const trigger = event.currentTarget;
+    const restoreFocus = document.activeElement === trigger;
+    await refreshResults();
+    if (restoreFocus && !trigger.isConnected && document.activeElement === document.body) {
+      searchInput?.focus({ preventScroll: true });
+    }
   }
 
   function scheduleFilter(key) {
@@ -548,6 +576,20 @@
   $: searchKey = workspaceKey(filterState);
   $: if (indexReady && searchKey !== lastSearchKey && !historyReplay) scheduleFilter(searchKey);
   $: showHits = isHitMode(searchKey);
+  $: defaultSearchMode = journalSearchMode(journalMeta);
+  $: requestedSearchMode = modeChoice || defaultSearchMode;
+  $: canChooseMeaning = Boolean(journalMeta?.search?.passageCoverage
+    ? journalMeta.search.passageCoverage.state !== 'disabled'
+    : Number(journalMeta?.embedded || 0) > 0 && journalMeta?.search?.semantic !== false);
+  $: passageCoverage = searching && !isFilenameQuery(searchQuery) && committedKey === searchKey
+    ? entryPage?.passageCoverage : undefined;
+  $: passageSettingsChanged = passageSettingsVersion !== pagePassageSettingsVersion;
+  $: coverageText = passageCoverage
+    ? passageSearchNotice(passageCoverage, entryPage.mode, requestedSearchMode, passageSettingsChanged) : '';
+  $: coverageNeedsSettings = passageCoverage && ['idle', 'paused', 'offline', 'disabled'].includes(passageCoverage.state);
+  $: refreshMeaning = passageCoverage && requestedSearchMode !== 'lex' &&
+    (passageSettingsChanged || ['building', 'offline'].includes(passageCoverage.state) ||
+      (passageCoverage.state === 'ready' && entryPage.mode === 'lex'));
   $: groups = groupTranscriptions(transcriptions);
   $: tagCloud = tagRows.length
     ? (() => {
@@ -1105,6 +1147,18 @@
           </select>
         </label>
       </div>
+      {#if passageCoverage}
+        <div class="passage-search-status">
+          <p class="dw-muted" role="status">{coverageText}</p>
+          {#if refreshMeaning}<button class="dw-text-btn" aria-disabled={requestBusy} on:click={refreshPassageMatches}>Refresh matches</button>{/if}
+          {#if coverageNeedsSettings}<button class="dw-text-btn" on:click={() => dispatch('configuresearch')}>Search settings</button>{/if}
+          {#if requestedSearchMode === 'lex' && canChooseMeaning}
+            <button class="dw-text-btn" on:click={() => switchSearchMode('hybrid')}>Search words and meaning</button>
+          {:else if requestedSearchMode !== 'lex' && entryPage.mode !== 'lex'}
+            <button class="dw-text-btn" on:click={() => switchSearchMode('lex')}>Search words only</button>
+          {/if}
+        </div>
+      {/if}
       {#if libraryView === 'maydos'}
         <div class="maydo-view-status"><details><summary>More</summary><button class="dw-text-btn" on:click={() => dispatch('backfill')}>Extract from older entries</button></details>{#if mayDoJob?.id && (mayDoJob.running || mayDoJob.remaining || mayDoJob.failed)}<button class="dw-text-btn" on:click={() => dispatch('backfill')}>Backfill · {mayDoJob.state} · {mayDoJob.processed}/{mayDoJob.total}</button>{/if}</div>
       {/if}
@@ -1138,7 +1192,13 @@
           <label class="filter-field">To<input class="dw-input dw-select" type="date" value={until} on:change={event => setDates(chooseCustomDate(since, event.target.value))} /></label>
           <label class="filter-field">Folder<select class="dw-input dw-select" bind:value={folderFilter}><option value="">View default</option><option value="unfiled">Unfiled</option><option value="holding">Holding</option></select></label>
           <label class="filter-field"><input type="checkbox" checked={noteFilter === 'unreadable'} on:change={event => (noteFilter = event.target.checked ? 'unreadable' : 'all')} />Unreadable audio</label>
-          {#if hasEmbeddings()}<label class="filter-field">Search mode<select class="dw-input dw-select" value={effectiveMode()} on:change={event => (modeChoice = event.target.value)}><option value="lex">Search words only</option><option value="hybrid">Words and meaning</option></select></label>{/if}
+          {#if canChooseMeaning || modeChoice}<label class="filter-field">Search mode
+            <select class="dw-input dw-select" value={modeChoice} on:change={event => (modeChoice = event.target.value)}>
+              <option value="">Default · {{ lex: 'Words only', hybrid: 'Words and meaning', semantic: 'Meaning only' }[defaultSearchMode]}</option>
+              <option value="lex">Search words only</option>
+              <option value="hybrid">Words and meaning</option>
+            </select>
+          </label>{/if}
           <button class="dw-text-btn" on:click={clearFilters}>Clear filters</button>
           <button class="dw-text-btn" on:click={resetView}>Reset view</button>
           <button class="dw-btn-secondary dw-btn-compact" on:click={() => { filtersOpen = false; filterButton.focus(); }}>Close filters</button>
@@ -1186,7 +1246,7 @@
       {#if cursorExpired}<button class="dw-btn-secondary" disabled={requestBusy} on:click={refreshResults}>Refresh results</button>
       {:else if entryPage?.hasMore}<button class="dw-btn-secondary" disabled={requestBusy || moreBusy || committedKey !== searchKey} on:click={loadMore}>{moreBusy ? 'Loading more…' : moreError ? 'Retry loading more' : 'Load more'}</button>{/if}
       {#if entryPage && !entryPage.hasMore && entryPage.total > 50}<p bind:this={pagingComplete} tabindex="-1">All {entryPage.total} {entryPage.countKind === 'ranked' ? 'ranked results' : 'entries'} loaded.</p>{/if}
-      {#if entryPage?.countKind === 'ranked' && searching}<button class="dw-text-btn" on:click={() => { modeChoice = 'lex'; }}>Search words only</button>{/if}
+      {#if !passageCoverage && entryPage?.countKind === 'ranked' && searching}<button class="dw-text-btn" on:click={() => switchSearchMode('lex')}>Search words only</button>{/if}
     </div>
     </EntryListPane>
       {#if selectedFile}
@@ -1265,6 +1325,9 @@
   .search { display: flex; align-items: center; position:relative; gap: 0.5rem; } .search-symbol{position:absolute;left:12px;pointer-events:none;color:var(--dw-text-muted);} .search .dw-input{padding-left:38px;padding-right:44px;} .clear-search{position:absolute;right:4px;width:36px;min-height:40px;display:grid;place-items:center;} .filters-active{border-color:var(--dw-accent);color:var(--dw-accent-bright);}
   .search .dw-input { min-width: 0; }
   .search .dw-text-btn { flex-shrink: 0; }
+  .passage-search-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-top: 4px; font-size: .8125rem; }
+  .passage-search-status p { margin: 0; }
+  @media (max-width: 959px), (pointer: coarse) { .passage-search-status button { min-height: 44px; } }
   .results-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.65rem; }
   .status-line { margin-right: auto; font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
   .sort-label { display: flex; align-items: center; gap: 0.4rem; color: var(--dw-text-muted); font-size: 0.8125rem; }

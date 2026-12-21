@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { HostTarget } from 'ollanet';
 import {
   allowedEmbedTargets,
+  embedWithOllama,
   embedHostMode,
   isLocalTarget,
   pickEmbedName,
@@ -151,6 +152,48 @@ test('pickEmbedTarget honors journal.embedModel across allowed hosts', () => {
   assert.ok(picked);
   assert.equal(picked.model, 'mxbai-embed-large');
   assert.equal(picked.host, 'mac');
+});
+
+test('an unavailable configured model does not silently switch to an available model', async () => {
+  const { deps } = fakeDeps({ '127.0.0.1': ['nomic-embed-text', 'mxbai-embed-large:v2'] });
+  const result = await resolveEmbedClient(settings({ embedModel: 'mxbai-embed-large:v1' }), deps);
+  assert.equal(result.client, null);
+  assert.match(result.reason, /no embedding model mxbai-embed-large:v1/);
+});
+
+test('embedding requests reject malformed vectors without retrying text on another route', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ embeddings: [[1, null, 0]] }));
+  await assert.rejects(embedWithOllama('http://127.0.0.1:11434', 'fixture-embed', 'synthetic'), /invalid embedding vector/);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('a bounded embedding batch falls back to ordered legacy prompts when the modern route is unavailable', async t => {
+  const requests: { route: string; body: Record<string, unknown> }[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
+    const route = new URL(input).pathname;
+    const body = JSON.parse(String(init.body));
+    requests.push({ route, body });
+    if (route === '/api/embed') return new Response(null, { status: 404 });
+    return Response.json({ embedding: body.prompt === 'first' ? [1, 0] : [0, 1] });
+  });
+  const { deps } = fakeDeps({ '127.0.0.1': ['fixture-embed'] });
+  const { client } = await resolveEmbedClient(settings(), deps);
+  assert.ok(client);
+  assert.deepEqual(await client.embedMany(['first', 'second']), [[1, 0], [0, 1]]);
+  assert.deepEqual(requests, [
+    { route: '/api/embed', body: { model: 'fixture-embed', input: ['first', 'second'] } },
+    { route: '/api/embeddings', body: { model: 'fixture-embed', prompt: 'first' } },
+    { route: '/api/embeddings', body: { model: 'fixture-embed', prompt: 'second' } },
+  ]);
+});
+
+test('the installed model digest is available to qualify embedding generations', async () => {
+  const { deps } = fakeDeps({});
+  const result = await resolveEmbedClient(settings(), {
+    ...deps,
+    ollamaTags: async () => [{ name: 'fixture-embed', digest: 'fixture-digest' }],
+  });
+  assert.equal(result.client?.digest, 'fixture-digest');
 });
 
 test('resolveEmbedClient local: uses this computer when it has a model', async () => {

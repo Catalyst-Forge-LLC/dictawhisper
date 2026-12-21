@@ -131,6 +131,9 @@ export async function probeOllanet(
 
 /** Only reads /api/tags on allowed hosts; never sends note text. */
 async function probeJournalSearch(config: DictaConfig): Promise<{ level: HealthLevel; message: string }> {
+  if (config.journal.search !== 'lex' && config.journal.embedHost.trim().toLowerCase() === 'any') {
+    return { level: 'warn', message: 'Passage indexing needs this computer or a named embedding host. Set journal.embedHost to choose one.' };
+  }
   let result: EmbedResolution;
   try {
     result = await withTimeout(
@@ -158,7 +161,7 @@ export function describeJournalSearch(
     const where = result.mode.kind === 'local' ? 'this computer' : result.client.host;
     return {
       level: 'ok',
-      message: `semantic search on: note text is embedded with ${result.client.model} on ${where} (journal.embedHost=${embedHost})`,
+      message: `Embedding model ${result.client.model} is reachable on ${where} (journal.embedHost=${embedHost}).`,
     };
   }
   if (search === 'lex') {
@@ -303,15 +306,16 @@ export async function collectHealth(
         closeAfter = true;
       }
       const stats = opened.stats();
-      const vec = opened.hasVec()
-        ? `, ${stats.embedded} embedded${stats.embedModel ? ` (${stats.embedModel})` : ''}`
-        : ', FTS only';
+      const passages = opened.passageEmbeddingState();
+      const coverage = passages.ready
+        ? `, ${passages.ready} indexed passages (${passages.readyNotes}/${passages.eligibleNotes} eligible recordings complete)`
+        : ', no indexed passages';
       add(
         checks,
         'journal-index',
         stats.notes > 0 ? 'ok' : 'warn',
         stats.notes > 0
-          ? `${stats.notes} notes in SQLite${vec}`
+          ? `${stats.notes} notes in SQLite${coverage}`
           : `journal index empty (${journalPath})`,
       );
     } catch (error) {

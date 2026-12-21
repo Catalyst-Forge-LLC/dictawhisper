@@ -8,12 +8,14 @@ import multer from 'multer';
 import { process, cleanTranscription, countStatus, getTranscriptionFilename, listNoteSummaries, patchTranscription, readTranscription, skipCleanup, emitNotesIndex } from './lib/transcriptionLib.ts';
 import {
   journalStats,
+  journalRebuilding,
   journalTags,
   journalYears,
   listInboxNotes,
   notesIndexPayload,
   searchJournalIndex,
   searchJournalPage,
+  setPassageIndexEnabled,
 } from './lib/journalService.ts';
 import { EntryCursorError, type SearchMode, type SearchSort } from './lib/journalIndexLib.ts';
 import { activity } from './lib/activityLib.ts';
@@ -38,7 +40,7 @@ import { organizationPreview, organizeEntry } from './lib/entryOrganizationLib.t
 import { backfillEntryIds } from './lib/entryIdentityLib.ts';
 import { effectiveSettings } from './lib/settingsLib.ts';
 import { createTranscriptionSettingsRoutes } from './settingsRoutes.ts';
-import { rebuildJournalIndex } from './lib/journalService.ts';
+import { ensureEmbeddings, rebuildJournalIndex } from './lib/journalService.ts';
 import { audioRevisionFor, passageRevisionsFor } from './lib/passageEvidenceLib.ts';
 import { listMoments, openMoment, removeMoment, saveMoment, SavedMomentError } from './lib/savedMomentLib.ts';
 
@@ -92,7 +94,43 @@ export const apiRoutes = [
   { path: '/notes/moments/remove', method: 'POST', handler: momentHandler((req) => removeMoment(req.body)) },
   {path:'/tools/probe/mark',method:'POST',handler:async(req:express.Request,res:express.Response)=>{try{res.json(await markReviewedAudio(req.body?.files));}catch(error){res.status(409).json({error:String(error)});}}},
   {path:'/settings',method:'GET',handler:(_req:express.Request,res:express.Response)=>res.json(effectiveSettings())},
-  {path:'/tools/index/rebuild',method:'POST',handler:async(_req:express.Request,res:express.Response)=>{try{const result=await rebuildJournalIndex([...new Set([...config.watch.roots,config.watch.browserDropFolder])],{embed:false});emitNotesIndex();res.json({ok:true,...result});}catch(error){res.status(409).json({error:String(error)});}}},
+  {
+    path: '/tools/index/rebuild',
+    method: 'POST',
+    handler: async (_req: express.Request, res: express.Response) => {
+      try {
+        const roots = [...new Set([...config.watch.roots, config.watch.browserDropFolder])];
+        const result = await rebuildJournalIndex(roots, { embed: false });
+        // Newly discovered transcripts join any previously approved background build.
+        void ensureEmbeddings();
+        emitNotesIndex();
+        res.json({ ok: true, ...result });
+      } catch (error) {
+        res.status(409).json({ error: String(error) });
+      }
+    },
+  },
+  {
+    path: '/tools/index/passages',
+    method: 'POST',
+    handler: async (req: express.Request, res: express.Response) => {
+      const action = req.body?.action;
+      if (action !== 'start' && action !== 'pause') {
+        res.status(400).json({ error: 'Choose start or pause for the passage index.' });
+        return;
+      }
+      try {
+        const passageCoverage = await setPassageIndexEnabled(action === 'start');
+        if (action === 'start' && !passageCoverage.enabled) {
+          res.status(409).json({ error: passageCoverage.reason || 'Passage indexing is unavailable.', passageCoverage });
+          return;
+        }
+        res.json({ ok: true, passageCoverage });
+      } catch (error) {
+        res.status(409).json({ error: error instanceof Error ? error.message : 'Could not update passage indexing.' });
+      }
+    },
+  },
   { path:'/notes/trash', method:'GET', handler:(_req:express.Request,res:express.Response)=>{try{res.json({items:listTrash()});}catch(error){res.status(409).json({error:String(error)});}} },
   ...['remove','preview','restore','purge','recover'].map(action=>({path:`/notes/trash/${action}`,method:'POST',handler:async(req:express.Request,res:express.Response)=>{
     try {
@@ -248,7 +286,7 @@ export const apiRoutes = [
               attention,
             }),
             paged: !all,
-            indexing: journalStats().indexing,
+            indexing: journalRebuilding(),
           });
           return;
         }

@@ -9,6 +9,7 @@
   import HelpDrawer from '../lib/components/HelpDrawer.svelte';
   import SettingsDrawer from '../lib/components/SettingsDrawer.svelte';
   let settingsSection='General';
+  let passageSettingsVersion=0;
   import Transcriptions from '../lib/components/Transcriptions.svelte';
 
   const socket = io({ path: '/socket.io' });
@@ -49,11 +50,11 @@
   />
   {#if !connected}<p class="connection-notice" role="status">{haveConnected?'Connection lost · Reconnecting.':'Connecting.'} Saved transcripts stay available; writes wait for connection. <button class="dw-text-btn" on:click={()=>socket.connect()}>Reconnect</button></p>{/if}
   <main class="dw-main">
-    <Transcriptions {socket} {connected} {entryIntent} {activityReady} activityItems={activitySnapshot.items} mayDoJob={activitySnapshot.mayDoBackfill} on:backfill={() => backfillOpen = true} on:configurecleanup={() => {settingsSection='Cleanup and MayDos';toolsOpen=true;}} on:opentrash={() => {settingsSection='Data and maintenance';toolsOpen=true;}} on:help={() => helpOpen=true} on:maintenance={() => {settingsSection='Data and maintenance';toolsOpen=true;}} bind:noteFilter bind:navigationOpen />
+    <Transcriptions {socket} {connected} {entryIntent} {activityReady} {passageSettingsVersion} activityItems={activitySnapshot.items} mayDoJob={activitySnapshot.mayDoBackfill} on:backfill={() => backfillOpen = true} on:configurecleanup={() => {settingsSection='Cleanup and MayDos';toolsOpen=true;}} on:configuresearch={() => {settingsSection='Search';toolsOpen=true;}} on:opentrash={() => {settingsSection='Data and maintenance';toolsOpen=true;}} on:help={() => helpOpen=true} on:maintenance={() => {settingsSection='Data and maintenance';toolsOpen=true;}} bind:noteFilter bind:navigationOpen />
   </main>
   <ActivityDrawer bind:open={activityOpen} snapshot={activitySnapshot} loadError={connectionError} {connected} on:refresh={refreshActivity} on:openentry={event=>openActivityEntry(event.detail)} />
   <HelpDrawer bind:open={helpOpen} on:settings={()=>{settingsSection='General';toolsOpen=true;}} />
-  <SettingsDrawer bind:open={toolsOpen} bind:section={settingsSection} bind:noteFilter {connected} on:help={()=>helpOpen=true} on:activity={()=>activityOpen=true} on:job={event=>activitySnapshot={...activitySnapshot,mayDoBackfill:event.detail}} />
+  <SettingsDrawer bind:open={toolsOpen} bind:section={settingsSection} bind:noteFilter {connected} on:help={()=>helpOpen=true} on:activity={()=>activityOpen=true} on:job={event=>activitySnapshot={...activitySnapshot,mayDoBackfill:event.detail}} on:passagechange={()=>passageSettingsVersion+=1} />
   <MayDoBackfillDialog bind:open={backfillOpen} {connected} on:change={event => activitySnapshot = { ...activitySnapshot, mayDoBackfill: event.detail }} />
 </div>
 

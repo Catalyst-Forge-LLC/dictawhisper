@@ -9,11 +9,17 @@ import { dayOf } from './journalQueryLib.ts';
 import { readableParagraphs } from '../shared/readableParagraphs.ts';
 import type { PassageSource, SearchEvidence } from '../shared/passageReference.ts';
 import type { TranscriptionDocument } from '../types/transcription.ts';
-import { MAX_PASSAGE_QUOTE, passageQuoteRange, passagesForSource, referenceForPassage } from './passageEvidenceLib.ts';
+import { audioRevisionFor, MAX_PASSAGE_QUOTE, passageQuoteRange, passagesForSource, referenceForPassage, resolvePassageReference } from './passageEvidenceLib.ts';
 import { validSavedMoments } from '../shared/savedMomentState.ts';
+import { PASSAGE_CHUNK_VERSION, passageSourceFingerprint, semanticChunksFor, type PassageLocator } from './journalPassageLib.ts';
+import { resolveAllowedPath } from './pathAllowLib.ts';
 
-const SCHEMA_VERSION = '6';
+export { PASSAGE_CHUNK_VERSION } from './journalPassageLib.ts';
+
+const SCHEMA_VERSION = '7';
 const PREVIEW_LIMIT = 200;
+const PASSAGE_ELIGIBLE = "n.folder <> 'trash' AND COALESCE(n.audio_error, '') = ''";
+const SEMANTIC_CANDIDATES = 500;
 
 export type SearchMode = 'lex' | 'semantic' | 'hybrid';
 export type SearchSort = 'recent' | 'oldest' | 'relevance';
@@ -51,7 +57,11 @@ export type EntryPageOptions = {
   mode?: SearchMode; sort?: SearchSort; limit?: number; cursor?: string;
   unreadable?: boolean; starred?: boolean; folder?: IndexFolder; attention?: boolean;
   mayDos?: MayDoFilter; queryEmbedding?: number[] | null; synonyms?: string[];
+  /** null disables legacy note vectors when the requested passage space is unavailable. */
+  passageEmbeddingSpace?: PassageEmbeddingSpace | null;
 };
+export type PassageEmbeddingSpace = { key: string; model: string; dimension: number };
+export type PassageEmbeddingRequest = { key: number; revision: string; text: string };
 export type EntryPage = {
   items: IndexSearchHit[]; total: number; countKind: 'exact' | 'ranked';
   hasMore: boolean; nextCursor: string | null; candidateLimit?: number;
@@ -140,7 +150,27 @@ type RankedSnapshot = {
   query: string;
   synonyms?: string[];
   lexicalFiles: Set<string>;
+  semanticPassages?: Map<string, IndexedPassage>;
 };
+type IndexedPassage = PassageLocator & { audioRevision: string | null };
+
+function sameEmbeddingSpace(a: PassageEmbeddingSpace | null, b: PassageEmbeddingSpace): boolean {
+  return a?.key === b.key && a.model === b.model && a.dimension === b.dimension;
+}
+
+function usableVector(values: number[], dimension: number): boolean {
+  return Array.isArray(values) && values.length === dimension
+    && values.every(value => Number.isFinite(value));
+}
+
+function unitPassageVector(values: number[], dimension: number): Buffer | null {
+  if (!usableVector(values, dimension)) return null;
+  const length = Math.hypot(...values);
+  if (length <= 0 || !Number.isFinite(length)) return null;
+  const vector = Buffer.allocUnsafe(dimension * 4);
+  for (const [i, value] of values.entries()) vector.writeFloatLE(value / length, i * 4);
+  return vector;
+}
 
 function rowId(value: number | bigint | string): number {
   return Number(value);
@@ -241,6 +271,33 @@ export class JournalIndex {
     const rebuildFts = ftsCols.length > 0 && !ftsCols.includes('display_title');
     if (rebuildFts) this.db.exec('DROP TRIGGER IF EXISTS notes_ai; DROP TRIGGER IF EXISTS notes_ad; DROP TRIGGER IF EXISTS notes_au; DROP TABLE notes_fts');
     this.db.exec(`
+      INSERT OR IGNORE INTO meta(key, value) VALUES ('notes_revision', '0');
+      CREATE TRIGGER IF NOT EXISTS notes_revision_ai AFTER INSERT ON notes BEGIN
+        UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'notes_revision';
+      END;
+      CREATE TRIGGER IF NOT EXISTS notes_revision_au AFTER UPDATE ON notes BEGIN
+        UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'notes_revision';
+      END;
+      CREATE TRIGGER IF NOT EXISTS notes_revision_ad AFTER DELETE ON notes BEGIN
+        UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'notes_revision';
+      END;
+      CREATE TABLE IF NOT EXISTS passage_sources (
+        note_file TEXT PRIMARY KEY REFERENCES notes(json_file) ON DELETE CASCADE,
+        fingerprint TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS passage_windows (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        note_file TEXT NOT NULL REFERENCES passage_sources(note_file) ON UPDATE CASCADE ON DELETE CASCADE,
+        locator TEXT NOT NULL,
+        body TEXT NOT NULL,
+        embedding BLOB,
+        embedded INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS passage_windows_note ON passage_windows(note_file);
+      CREATE INDEX IF NOT EXISTS passage_windows_pending ON passage_windows(id) WHERE embedded = 0;
+      CREATE INDEX IF NOT EXISTS passage_windows_ready ON passage_windows(note_file, id) WHERE embedded = 1;
+    `);
+    this.db.exec(`
       CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
         basename, tags, body, raw, display_title,
         content='notes',
@@ -327,14 +384,185 @@ export class JournalIndex {
     this.setMeta('embed_model', model);
   }
 
-  upsertSidecar(jsonFile: string): { rowid: number; changed: boolean; skipEmbed: boolean } | null {
+  passageSpace(): PassageEmbeddingSpace | null {
+    if (this.meta('passage_chunk_version') !== PASSAGE_CHUNK_VERSION) return null;
+    const key = this.meta('passage_embed_key');
+    const model = this.meta('passage_embed_model');
+    const dimension = Number(this.meta('passage_embed_dim'));
+    return key && model && Number.isSafeInteger(dimension) && dimension > 0
+      ? { key, model, dimension } : null;
+  }
+
+  hasPassageVectors(space?: PassageEmbeddingSpace): boolean {
+    const active = this.passageSpace();
+    return Boolean(active && (!space || sameEmbeddingSpace(active, space))
+      && this.db.prepare('SELECT 1 FROM passage_windows WHERE embedded = 1 LIMIT 1').get());
+  }
+
+  /** Keep planned text windows across model changes within the same chunk plan. */
+  setPassageEmbeddingSpace(space: PassageEmbeddingSpace) {
+    if (!space.key || !space.model || !Number.isSafeInteger(space.dimension) || space.dimension < 1 || space.dimension > 8192) {
+      throw new Error('Invalid passage embedding space.');
+    }
+    if (sameEmbeddingSpace(this.passageSpace(), space)) return;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (this.meta('passage_chunk_version') !== PASSAGE_CHUNK_VERSION) {
+        this.db.exec('DELETE FROM passage_sources');
+        this.setMeta('passage_chunk_version', PASSAGE_CHUNK_VERSION);
+      } else {
+        this.db.exec('UPDATE passage_windows SET embedding = NULL, embedded = 0 WHERE embedded = 1');
+      }
+      this.setMeta('passage_embed_key', space.key);
+      this.setMeta('passage_embed_model', space.model);
+      this.setMeta('passage_embed_dim', String(space.dimension));
+      this.db.exec('COMMIT');
+      this.snapshots.clear();
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  passageEmbeddingState() {
+    const space = this.passageSpace();
+    const notes = this.db.prepare(`
+      SELECT COUNT(*) AS eligible, COUNT(s.note_file) AS planned FROM notes n
+      LEFT JOIN passage_sources s ON s.note_file = n.json_file WHERE ${PASSAGE_ELIGIBLE}
+    `).get() as { eligible: number; planned: number };
+    // These two indexes cover progress counts without loading embedding blobs.
+    const readySelect = space ? `(SELECT COUNT(*) FROM passage_windows p INDEXED BY passage_windows_ready
+      WHERE p.note_file = s.note_file AND p.embedded = 1)` : '0';
+    const rows = this.db.prepare(`
+      WITH counts AS MATERIALIZED (
+        SELECT (SELECT COUNT(*) FROM passage_windows p INDEXED BY passage_windows_note
+            WHERE p.note_file = s.note_file) AS total, ${readySelect} AS ready
+        FROM passage_sources s JOIN notes n ON n.json_file = s.note_file
+        WHERE ${PASSAGE_ELIGIBLE}
+      )
+      SELECT COALESCE(SUM(total), 0) AS total, COALESCE(SUM(ready), 0) AS ready,
+        COUNT(CASE WHEN total > 0 AND ready = total THEN 1 END) AS ready_notes,
+        COUNT(CASE WHEN total = 0 THEN 1 END) AS unavailable_notes
+      FROM counts
+    `).get() as { total: number; ready: number; ready_notes: number; unavailable_notes: number };
+    return {
+      space, total: rows.total, ready: rows.ready,
+      eligibleNotes: notes.eligible, unplannedNotes: notes.eligible - notes.planned,
+      readyNotes: rows.ready_notes, unavailableNotes: rows.unavailable_notes,
+    };
+  }
+
+  private planPassageWindows(limit: number) {
+    const notes = this.db.prepare(`
+      SELECT n.json_file FROM notes n
+      LEFT JOIN passage_sources s ON s.note_file = n.json_file
+      WHERE ${PASSAGE_ELIGIBLE} AND s.note_file IS NULL
+      ORDER BY n.day DESC, n.json_file DESC LIMIT ?
+    `).all(limit) as { json_file: string }[];
+    const source = this.db.prepare('INSERT OR IGNORE INTO passage_sources(note_file, fingerprint) VALUES (?, ?)');
+    const window = this.db.prepare('INSERT INTO passage_windows(note_file, locator, body) VALUES (?, ?, ?)');
+    for (const note of notes) {
+      let fingerprint = '';
+      let audioRevision: string | null = null;
+      let chunks: ReturnType<typeof semanticChunksFor> = [];
+      const allowed = resolveAllowedPath(note.json_file);
+      if (allowed.ok) {
+        try {
+          const json = JSON.parse(fs.readFileSync(allowed.path, 'utf8')) as TranscriptionDocument;
+          fingerprint = passageSourceFingerprint(json);
+          chunks = semanticChunksFor(json);
+          if (chunks.length) audioRevision = audioRevisionFor(allowed.path, json);
+        } catch {
+          // Record an unavailable source so one unreadable file cannot stall the queue.
+          // A later sidecar upsert invalidates the empty fingerprint and retries it.
+        }
+      }
+      this.db.exec('SAVEPOINT plan_passage_windows');
+      try {
+        if (source.run(note.json_file, fingerprint).changes) {
+          for (const chunk of chunks) window.run(note.json_file, JSON.stringify({ ...chunk.locator, audioRevision }), chunk.text);
+        }
+        this.db.exec('RELEASE plan_passage_windows');
+      } catch (error) {
+        this.db.exec('ROLLBACK TO plan_passage_windows; RELEASE plan_passage_windows');
+        throw error;
+      }
+    }
+  }
+
+  nextPassageEmbeddings(count: number): PassageEmbeddingRequest[] {
+    if (!this.passageSpace()) return [];
+    const limit = Math.min(64, Math.max(1, Math.floor(count) || 1));
+    const next = () => {
+      const rows = this.db.prepare(`
+        SELECT p.id, s.fingerprint, p.body FROM passage_windows p
+        JOIN passage_sources s ON s.note_file = p.note_file
+        JOIN notes n ON n.json_file = p.note_file
+        WHERE p.embedded = 0 AND ${PASSAGE_ELIGIBLE}
+        ORDER BY p.id LIMIT ?
+      `).all(limit) as { id: number; fingerprint: string; body: string }[];
+      return rows.map(({ id, fingerprint, body }) => ({ key: id, revision: fingerprint, text: body }));
+    };
+    const pending = next();
+    if (pending.length === limit) return pending;
+    this.planPassageWindows(Math.min(8, limit - pending.length));
+    return next();
+  }
+
+  putPassageEmbedding(job: PassageEmbeddingRequest, values: number[], space: PassageEmbeddingSpace): boolean {
+    return this.putPassageEmbeddings([job], [values], space) === 1;
+  }
+
+  putPassageEmbeddings(jobs: PassageEmbeddingRequest[], vectors: number[][], space: PassageEmbeddingSpace): number {
+    if (jobs.length !== vectors.length) throw new Error('The embedding model returned the wrong number of passage vectors.');
+    if (!jobs.length) return 0;
+    this.db.exec('SAVEPOINT put_passage_embeddings');
+    try {
+      let ready = 0;
+      if (sameEmbeddingSpace(this.passageSpace(), space)) {
+        const current = this.db.prepare(`
+          SELECT s.fingerprint, p.embedded FROM passage_windows p
+          JOIN passage_sources s ON s.note_file = p.note_file
+          JOIN notes n ON n.json_file = p.note_file
+          WHERE p.id = ? AND ${PASSAGE_ELIGIBLE}
+        `);
+        const store = this.db.prepare('UPDATE passage_windows SET embedding = ?, embedded = 1 WHERE id = ?');
+        for (const [i, job] of jobs.entries()) {
+          const entry = current.get(job.key) as { fingerprint: string; embedded: number } | undefined;
+          if (!entry || entry.fingerprint !== job.revision) continue;
+          if (!entry.embedded) {
+            const vector = unitPassageVector(vectors[i], space.dimension);
+            if (!vector) throw new Error('The embedding model returned an invalid passage vector.');
+            store.run(vector, job.key);
+          }
+          ready++;
+        }
+      }
+      this.db.exec('RELEASE put_passage_embeddings');
+      return ready;
+    } catch (error) {
+      this.db.exec('ROLLBACK TO put_passage_embeddings; RELEASE put_passage_embeddings');
+      throw error;
+    }
+  }
+
+  private discardPassageSource(file: string) {
+    this.db.prepare('DELETE FROM passage_sources WHERE note_file = ?').run(file);
+  }
+
+  upsertSidecar(jsonFile: string): { rowid: number; changed: boolean; skipEmbed: boolean; passagesChanged: boolean } | null {
     const parsed = readSidecarRow(jsonFile);
     if (!parsed) return null;
-    const existing = this.db.prepare('SELECT rowid, text_hash, mtime_ms, display_title, entry_id, saved_moments FROM notes WHERE json_file = ?').get(
+    const existing = this.db.prepare(`
+      SELECT n.rowid, n.text_hash, n.mtime_ms, n.display_title, n.entry_id, n.saved_moments, s.fingerprint
+      FROM notes n LEFT JOIN passage_sources s ON s.note_file = n.json_file WHERE n.json_file = ?
+    `).get(
       parsed.json_file,
-    ) as { rowid: number; text_hash: string; mtime_ms: number; display_title: string; entry_id: string; saved_moments: string } | undefined;
+    ) as { rowid: number; text_hash: string; mtime_ms: number; display_title: string; entry_id: string; saved_moments: string; fingerprint: string | null } | undefined;
+    const passageRevisionChanged = existing?.fingerprint != null && existing.fingerprint !== parsed.passage_hash;
+    if (passageRevisionChanged) this.discardPassageSource(parsed.json_file);
     if (existing && existing.text_hash === parsed.text_hash && existing.mtime_ms === parsed.mtime_ms && existing.display_title === parsed.display_title && existing.entry_id === (parsed.entry_id || '') && existing.saved_moments === parsed.saved_moments) {
-      return { rowid: rowId(existing.rowid), changed: false, skipEmbed: Boolean(parsed.audio_error) };
+      return { rowid: rowId(existing.rowid), changed: false, skipEmbed: Boolean(parsed.audio_error), passagesChanged: passageRevisionChanged };
     }
     if (existing) {
       this.db
@@ -371,7 +599,7 @@ export class JournalIndex {
           // vec table may be empty
         }
       }
-      return { rowid: rowId(existing.rowid), changed: true, skipEmbed: Boolean(parsed.audio_error) || !parsed.body || existing.text_hash === parsed.text_hash };
+      return { rowid: rowId(existing.rowid), changed: true, skipEmbed: Boolean(parsed.audio_error) || !parsed.body || existing.text_hash === parsed.text_hash, passagesChanged: passageRevisionChanged };
     }
     this.db
       .prepare(
@@ -404,7 +632,7 @@ export class JournalIndex {
     const row = this.db.prepare('SELECT rowid FROM notes WHERE json_file = ?').get(parsed.json_file) as {
       rowid: number;
     };
-    return { rowid: rowId(row.rowid), changed: true, skipEmbed: Boolean(parsed.audio_error) || !parsed.body };
+    return { rowid: rowId(row.rowid), changed: true, skipEmbed: Boolean(parsed.audio_error) || !parsed.body, passagesChanged: !parsed.audio_error };
   }
 
   removeSidecar(jsonFile: string) {
@@ -413,6 +641,7 @@ export class JournalIndex {
       | { rowid: number }
       | undefined;
     if (!existing) return;
+    this.discardPassageSource(key);
     if (this.hasVec()) {
       try {
         this.db.prepare('DELETE FROM notes_vec WHERE rowid = ?').run(vecRowId(existing.rowid));
@@ -426,7 +655,20 @@ export class JournalIndex {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       if (!this.upsertSidecar(newFile)) throw new Error('Moved entry could not be indexed.');
-      if (path.resolve(oldFile) !== path.resolve(newFile)) this.removeSidecar(oldFile);
+      const source = path.resolve(oldFile);
+      const destination = path.resolve(newFile);
+      if (source !== destination) {
+        const indexed = this.db.prepare('SELECT fingerprint FROM passage_sources WHERE note_file = ?').get(source) as
+          { fingerprint: string } | undefined;
+        // Reuse vectors on a verified bundle move when the transcript is unchanged.
+        if (indexed?.fingerprint && indexed.fingerprint === readSidecarRow(destination)?.passage_hash) {
+          this.db.prepare(`
+            UPDATE passage_sources SET note_file = ? WHERE note_file = ?
+            AND NOT EXISTS (SELECT 1 FROM passage_sources WHERE note_file = ?)
+          `).run(destination, source, destination);
+        }
+        this.removeSidecar(source);
+      }
       this.db.exec('COMMIT');
     } catch(error) { this.db.exec('ROLLBACK'); throw error; }
   }
@@ -657,14 +899,25 @@ export class JournalIndex {
     for (const [id, snapshot] of this.snapshots) if (snapshot.expiresAt <= now) this.snapshots.delete(id);
     let snapshot = cursor?.snapshot ? this.snapshots.get(cursor.snapshot) : undefined;
     if (cursor?.snapshot && !snapshot) throw new EntryCursorError('cursor_expired');
-    if (!cursor && requestedMode !== 'lex' && options.queryEmbedding && this.hasVec()) {
-      const lex = this.searchLex(query, { ...filters, limit: 500, synonyms: options.synonyms });
-      const sem = this.searchSemantic(options.queryEmbedding, { ...filters, limit: 500 });
-      const hits = sortHits(requestedMode === 'semantic' ? sem : rrfMerge(lex, sem, 500), sort);
+    const embedding = options.queryEmbedding;
+    const passageSpace = options.passageEmbeddingSpace;
+    const passageEmbedding = !cursor && requestedMode !== 'lex' && embedding && passageSpace
+      && this.hasPassageVectors(passageSpace)
+      ? unitPassageVector(embedding, passageSpace.dimension) : null;
+    const useLegacyVectors = !cursor && requestedMode !== 'lex' && embedding
+      && passageSpace === undefined && this.hasVec()
+      && usableVector(embedding, Number(this.meta('embed_dim')));
+    if (embedding && (passageEmbedding || useLegacyVectors)) {
+      const lex = requestedMode === 'hybrid'
+        ? this.searchLex(query, { ...filters, limit: SEMANTIC_CANDIDATES, synonyms: options.synonyms }) : [];
+      const semantic = passageEmbedding
+        ? this.searchSemanticPassages(passageEmbedding, { ...filters, limit: SEMANTIC_CANDIDATES })
+        : { hits: this.searchSemantic(embedding, { ...filters, limit: SEMANTIC_CANDIDATES }), passages: undefined };
+      const hits = sortHits(requestedMode === 'semantic' ? semantic.hits : rrfMerge(lex, semantic.hits, SEMANTIC_CANDIDATES), sort);
       const id = randomUUID();
       snapshot = {
         key, hits, expiresAt: now + 60_000, mode: requestedMode, query, synonyms: options.synonyms,
-        lexicalFiles: new Set(requestedMode === 'hybrid' ? lex.map(hit => hit.jsonFile) : []),
+        lexicalFiles: new Set(lex.map(hit => hit.jsonFile)), semanticPassages: semantic.passages,
       };
       // Bound both lifetime and memory, even when callers repeatedly create new searches.
       while (this.snapshots.size >= 32) this.snapshots.delete(this.snapshots.keys().next().value!);
@@ -673,8 +926,7 @@ export class JournalIndex {
     }
     if (snapshot) return this.snapshotPage(cursor!.snapshot!, snapshot, offset, limit);
     // Offset paging is valid only while this index is unchanged. Never silently skip/duplicate after an edit.
-    const revision = JSON.stringify(this.db.prepare('SELECT total_changes() AS writes').get()) +
-      JSON.stringify(this.db.prepare('PRAGMA data_version').get());
+    const revision = this.meta('notes_revision') || '0';
     if (cursor && cursor.revision !== revision) throw new EntryCursorError('cursor_expired');
     const { extra, params } = this.filterSql(filters);
     let from = 'notes n'; let where = `1=1 ${extra}`; let args: (string | number)[] = params;
@@ -712,11 +964,19 @@ export class JournalIndex {
 
   private snapshotPage(id: string, snapshot: RankedSnapshot, offset: number, limit: number): EntryPage {
     const evidenceFor = lexicalEvidenceFinder(snapshot.query, snapshot.synonyms);
-    const items = snapshot.hits.slice(offset, offset + limit).map(hit =>
-      snapshot.lexicalFiles.has(hit.jsonFile) ? attachEvidence(hit, evidenceFor(hit)) : hit,
-    );
+    const items = snapshot.hits.slice(offset, offset + limit).map(hit => {
+      const locator = snapshot.semanticPassages?.get(hit.jsonFile);
+      if (locator && !this.db.prepare("SELECT 1 FROM notes WHERE json_file = ? AND folder <> 'trash'").get(hit.jsonFile)) {
+        throw new EntryCursorError('cursor_expired');
+      }
+      const lexical = snapshot.lexicalFiles.has(hit.jsonFile) ? evidenceFor(hit) : undefined;
+      if (lexical?.kind === 'passage') return attachEvidence(hit, lexical);
+      const reference = locator && this.currentSemanticReference(hit, locator);
+      if (reference) return attachEvidence(hit, { kind: 'passage', match: 'meaning', reference });
+      return lexical ? attachEvidence(hit, lexical) : hit;
+    });
     const hasMore = offset + items.length < snapshot.hits.length;
-    return { items, total: snapshot.hits.length, countKind: 'ranked', candidateLimit: 500,
+    return { items, total: snapshot.hits.length, countKind: 'ranked', candidateLimit: SEMANTIC_CANDIDATES,
       mode: snapshot.mode, expiresAt: snapshot.expiresAt, hasMore,
       nextCursor: hasMore ? this.encodeCursor({ key: snapshot.key, snapshot: id, offset: offset + items.length }) : null };
   }
@@ -812,6 +1072,49 @@ export class JournalIndex {
       Omit<NoteRow, 'mtime_ms' | 'text_hash' | 'body' | 'raw' | 'year' | 'month' | 'folder'> & { rank: number }
     >;
     return rows.map((row) => toHit(row, Number(row.rank) || 0));
+  }
+
+  private searchSemanticPassages(
+    embedding: Buffer,
+    options: Parameters<JournalIndex['filterSql']>[0] & { limit: number },
+  ): { hits: IndexSearchHit[]; passages: Map<string, IndexedPassage> } {
+    const { extra, params } = this.filterSql(options);
+    const rows = this.db.prepare(`
+      WITH eligible AS MATERIALIZED (
+        SELECT n.json_file FROM notes n WHERE ${PASSAGE_ELIGIBLE} ${extra}
+      ), scored AS MATERIALIZED (
+        SELECT p.note_file, p.id, vec_distance_cosine(p.embedding, ?) AS rank
+        FROM eligible e CROSS JOIN passage_windows p INDEXED BY passage_windows_ready ON p.note_file = e.json_file
+        WHERE p.embedded = 1
+      ), ranked AS (
+        SELECT note_file, id, rank, ROW_NUMBER() OVER (PARTITION BY note_file ORDER BY rank, id) AS place
+        FROM scored WHERE rank < 1
+      )
+      SELECT n.entry_id, n.json_file, n.display_title, n.basename, n.day, n.tags, n.preview, n.has_cleaned,
+        n.audio_error, n.starred, n.may_dos, p.locator, r.rank
+      FROM ranked r JOIN notes n ON n.json_file = r.note_file JOIN passage_windows p ON p.id = r.id
+      WHERE r.place = 1 ORDER BY r.rank, n.day DESC, n.json_file DESC LIMIT ?
+    `).all(...params, embedding, options.limit) as Array<
+      Omit<NoteRow, 'mtime_ms' | 'text_hash' | 'body' | 'raw' | 'year' | 'month' | 'folder'> & { rank: number; locator: string }
+    >;
+    return {
+      hits: rows.map(row => toHit(row, Number(row.rank) || 0)),
+      passages: new Map(rows.map(row => [row.json_file, JSON.parse(row.locator) as IndexedPassage])),
+    };
+  }
+
+  private currentSemanticReference(hit: IndexSearchHit, locator: IndexedPassage) {
+    const allowed = resolveAllowedPath(hit.jsonFile);
+    if (!allowed.ok) return null;
+    try {
+      const json = JSON.parse(fs.readFileSync(allowed.path, 'utf8')) as TranscriptionDocument;
+      if (json.audioError) return null;
+      const reference = resolvePassageReference(hit.jsonFile, json, { ...locator, entryId: hit.entryId });
+      return reference?.audioRevision === locator.audioRevision ? reference : null;
+    } catch {
+      // A recording may have changed after ranking. Never use its old time.
+      return null;
+    }
   }
 
   private filterRows(
@@ -970,7 +1273,7 @@ function previewOf(text: string): string {
   return `${oneLine.slice(0, PREVIEW_LIMIT)}…`;
 }
 
-export function readSidecarRow(jsonFile: string): NoteRow | null {
+export function readSidecarRow(jsonFile: string): (NoteRow & { passage_hash: string }) | null {
   const resolved = path.resolve(jsonFile);
   if (isSkippedWatchPath(resolved) || !fs.existsSync(resolved)) return null;
   let json: Record<string, unknown>;
@@ -1017,6 +1320,7 @@ export function readSidecarRow(jsonFile: string): NoteRow | null {
     cleanup_error: json.cleanupError ? String(json.cleanupError) : null,
     mtime_ms: mtimeMs,
     text_hash: textHash,
+    passage_hash: passageSourceFingerprint(json as TranscriptionDocument),
     body: cleaned || raw,
     raw,
   };

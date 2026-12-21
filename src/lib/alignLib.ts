@@ -29,7 +29,7 @@ function normWord(text: string): string {
     .replace(/[^a-z0-9]/g, '');
 }
 
-function contentWords(text: string): string[] {
+export function contentWords(text: string): string[] {
   return String(text || '')
     .split(/\s+/)
     .map(normWord)

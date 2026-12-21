@@ -3,6 +3,7 @@
   import {tick,onDestroy,createEventDispatcher} from 'svelte';
   import CleanupRetries from './CleanupRetries.svelte';
   import {copyTranscriptText} from '../entryPresentation.js';
+  import {passageCountLabel, passageStateLabel} from '../passageSearchPresentation.js';
   let copyFeedback='';
   async function copyReport(){const result=await copyTranscriptText(JSON.stringify(health,null,2),navigator.clipboard);copyFeedback=result.error||'Diagnostic report copied.';}
   import TrashPanel from './TrashPanel.svelte';
@@ -17,15 +18,71 @@
   let defaultModel = 'bark-pro', modelSaved = '';
   function chooseSection(name){section=name;error='';message='';if(content)content.scrollTop=0;}
   let dialog,priorFocus,settings=null,health=null,stats=null,probe=null,error='',message='',busy=false,timer,markSelected={},markConfirm=false;
+  let passageAction='', passageError='', passageMessage='', passageTimer, passageControl, statsRequest=0;
   async function fetchJson(url,body){const response=await fetch(url,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await response.json();if(!response.ok)throw new Error(data.error||'Request failed');return data;}
-  async function refresh(){error='';try{[settings,stats,probe]=await Promise.all([fetchJson('/settings'),fetchJson('/notes/stats'),fetchJson('/tools/probe')]);defaultModel=settings.transcription.model;}catch(e){error=e.message;}}
+  async function refreshStats(){
+    const request=++statsRequest;
+    const data=await fetchJson('/notes/stats');
+    if(request===statsRequest)stats=data;
+  }
+  async function refresh(){error='';try{[settings,probe]=await Promise.all([fetchJson('/settings'),fetchJson('/tools/probe'),refreshStats()]);defaultModel=settings.transcription.model;}catch(e){error=e.message;}}
+
+  function modelDestination(config,coverage){
+    if(coverage?.destination) return coverage.destination;
+    if(coverage?.host) return coverage.host;
+    switch (config.search.embedHost.toLowerCase()) {
+      case 'local': return 'This computer';
+      case 'machine': return config.cleanup.machine || 'The Ollanet cleanup host';
+      default: return config.search.embedHost;
+    }
+  }
+
+  async function updatePassageIndex(action, trigger){
+    if(passageAction||busy||!connected)return;
+    passageAction=action;
+    passageError='';
+    passageMessage='';
+    // A stats read dispatched before this write may contain older coverage.
+    statsRequest+=1;
+    try {
+      const data=await fetchJson('/tools/index/passages',{action});
+      const focused=document.activeElement===trigger;
+      if(data.passageCoverage){
+        stats={...stats,search:{...stats?.search,passageCoverage:data.passageCoverage}};
+      }
+      dispatch('passagechange');
+      passageMessage=action==='start'?'Passage indexing enabled.':'Passage indexing paused.';
+      if(!data.passageCoverage)await refreshStats();
+      await tick();
+      if(focused&&!trigger.isConnected&&open&&section==='Search')passageControl?.focus();
+    } catch(e){
+      passageError=e.message;
+      await refreshStats().catch(()=>{});
+    } finally {
+      passageAction='';
+    }
+  }
+
+  function monitorPassageIndex(active){
+    if(active&&!passageTimer){
+      passageTimer=setInterval(async()=>{
+        if(document.hidden||passageAction)return;
+        try{await refreshStats();}catch(e){passageError=e.message;}
+      },4000);
+    }else if(!active&&passageTimer){
+      clearInterval(passageTimer);
+      passageTimer=undefined;
+    }
+  }
   async function saveModel(){busy=true;error='';modelSaved='';try{settings=await fetchJson('/settings/transcription',{model:defaultModel});defaultModel=settings.transcription.model;health=null;modelSaved='Saved. The next transcription will use this model.';}catch(e){error=e.message;}finally{busy=false;}}
   async function action(url,body){busy=true;error='';message='';try{const data=await fetchJson(url,body);message={summary:({'/tools/index/rebuild':'Words index rebuilt.','/tools/entries/identity':'Entry identity check finished.','/tools/probe':'Audio scan started.','/tools/probe/mark':'Reviewed audio failures updated.'})[url]||'Action completed.',details:JSON.stringify(data,null,2)};await refresh();}catch(e){error=e.message;}finally{busy=false;}}
   async function checks(){busy=true;error='';try{const response=await fetch('/health?fresh=1');const data=await response.json();if(!Array.isArray(data.checks))throw new Error(data.error||'Could not run diagnostics.');health=data;}catch(e){error=e.message;}finally{busy=false;}}
   async function scan(){markConfirm=false;markSelected={};await action('/tools/probe',{apply:false});timer=setInterval(async()=>{if(!open){clearInterval(timer);return;}try{probe=await fetchJson('/tools/probe');if(!probe.running)clearInterval(timer);}catch(e){error=e.message;clearInterval(timer);}},1500);}
   $: if(dialog&&open&&!dialog.open){priorFocus=document.activeElement;dialog.showModal();void refresh();tick().then(()=>dialog.querySelector('button')?.focus());}
   $: if(dialog&&!open&&dialog.open){dialog.close();clearInterval(timer);(priorFocus?.isConnected && priorFocus.getClientRects().length ? priorFocus : document.querySelector('[data-settings-trigger]')?.getClientRects().length ? document.querySelector('[data-settings-trigger]') : document.querySelector('[data-settings-trigger]'))?.focus({preventScroll:true});}
-  onDestroy(()=>clearInterval(timer));
+  $: passageCoverage=stats?.search?.passageCoverage;
+  $: monitorPassageIndex(open&&section==='Search'&&connected&&!passageAction&&passageCoverage?.state==='building');
+  onDestroy(()=>{clearInterval(timer);monitorPassageIndex(false);});
 </script>
 <dialog bind:this={dialog} aria-label="Settings" on:cancel|preventDefault={()=>open=false}>
   <header><h2 class="dw-with-icon"><AppIcon name="settings"/>Settings</h2><button class="dw-btn-secondary" on:click={()=>open=false}><AppIcon name="close" size={16}/>Close Settings</button></header>
@@ -34,7 +91,7 @@
   <div class="settings-layout"><nav aria-label="Settings sections">{#each sections as name}<button class="dw-btn-secondary" aria-current={section===name?'page':undefined} on:click={()=>chooseSection(name)}><AppIcon name={sectionIcons[name]} size={16}/>{name}</button>{/each}</nav><section class="settings-content" aria-label={section} bind:this={content}>
   {#if error}<p class="dw-error" role="alert">{error}</p><button class="dw-btn-secondary" on:click={refresh}>Retry loading Settings</button>{/if}
   {#if !settings}<p>Loading effective settings…</p>{:else}
-    <h3 class="dw-with-icon"><AppIcon name={sectionIcons[section]}/>{section}</h3>{#if !['General','Transcription','Data and maintenance'].includes(section)}<p class="configuration-note dw-muted">Current configuration · edit the config file and restart to change settings. See Advanced below.</p>{/if}
+    <h3 class="dw-with-icon"><AppIcon name={sectionIcons[section]}/>{section}</h3>{#if !['General','Transcription','Search','Data and maintenance'].includes(section)}<p class="configuration-note dw-muted">Current configuration · edit the config file and restart to change settings. See Advanced below.</p>{/if}
     {#if section==='General'}<p>The library adapts to the window. Opening an entry keeps a compact list beside its reader. On a small screen, Back to entries returns to your list position.</p><p>Playback speed and Follow are reader controls. Filters and reader position are retained for this browser session. Reduced motion follows your system setting.</p><button class="dw-btn-secondary" on:click={()=>{open=false;dispatch('help');}}>Keyboard shortcuts and reading help</button>
     {:else if section==='Folders'}<p>Audio remains in your configured folders. Watch imports wait for writes to settle.</p>{#each settings.folders.roots as root}<p><code>{root.file}</code> {root.exists?'Available':'Missing · create the folder or correct watch.roots in config'}</p>{/each}<dl><dt>Browser import destination</dt><dd>{settings.folders.browserDropFolder}</dd><dt>Watch settle time</dt><dd>{settings.folders.settleMinutes} minutes</dd><dt>Browser settle time</dt><dd>{settings.folders.browserSettleMs} ms</dd><dt>Watch year folders</dt><dd>{settings.folders.recursiveYears?'Yes':'No'}</dd></dl>
     {:else if section==='Transcription'}
@@ -50,7 +107,75 @@
       <details class="dw-disclosure"><summary>Runtime and processing details</summary><dl><dt>Bark Python</dt><dd>{settings.transcription.bark.python}</dd><dt>Bark device</dt><dd>{settings.transcription.bark.device}</dd><dt>Whisper Python</dt><dd>{settings.transcription.whisper.python}</dd><dt>Whisper device / compute type</dt><dd>{settings.transcription.whisper.device} / {settings.transcription.whisper.computeType}</dd><dt>Whisper worker</dt><dd>{settings.transcription.worker} · starts when needed</dd><dt>Queue</dt><dd>{settings.transcription.queue.active?'Enabled':'Disabled'} · concurrency {settings.transcription.queue.concurrency}</dd><dt>Preprocessing</dt><dd>{settings.transcription.preprocess?'Automatic · requires ffmpeg':'Unfiltered audio'}</dd><dt>Whisper vocabulary hints</dt><dd>{settings.transcription.promptTerms.join(', ')||'None'}</dd></dl><p>Change these runtime options in the configuration file, then restart. Saved audio can wait in Activity if processing is unavailable.</p></details>
       <button class="dw-btn-secondary" on:click={()=>chooseSection('Data and maintenance')}><AppIcon name="refresh" size={16}/>Retranscribe older recordings…</button>
     {:else if section==='Cleanup and MayDos'}<p>Cleanup and action extraction send transcript text and tags to the configured model host. Saved transcripts and MayDos remain usable when this optional service is unavailable.</p><dl><dt>Configured host</dt><dd>{settings.cleanup.machine||'Not configured'}</dd><dt>Model</dt><dd>{settings.cleanup.cleanModel||'Not configured'}</dd><dt>MayDo extraction</dt><dd>{settings.cleanup.available?'Available':settings.cleanup.disabledReason}</dd><dt>Cleanup queue</dt><dd>{settings.cleanup.queue.active?'Enabled':'Disabled'}</dd><dt>Required for startup checks</dt><dd>{settings.cleanup.required?'Yes':'No · optional'}</dd><dt>Save model chats</dt><dd>{settings.cleanup.saveChats?'Enabled':'Disabled'}</dd></dl><p>New cleanup extracts possible actions as Suggested. Existing selections and statuses are preserved. Bulk extraction is under Data and maintenance.</p><button class="dw-btn-secondary" disabled={busy||!connected} on:click={checks}>Test configured services</button>
-    {:else if section==='Search'}<dl><dt>Configured mode</dt><dd>{settings.search.search}</dd><dt>Embedding host selection</dt><dd>{settings.search.embedHost}</dd><dt>Embedding model preference</dt><dd>{settings.search.embedModel||'Automatic selection'}</dd><dt>Index</dt><dd>{settings.search.index}</dd><dt>Coverage</dt><dd>{stats?.notes||0} entries · {stats?.embedded||0} embedded</dd></dl><p>Words search works without embeddings. Meaning search sends transcript text and query text to the selected embedding host when enabled. The index is a derived cache; rebuilding never retranscribes audio.</p><button class="dw-btn-secondary" disabled={busy||!connected||stats?.indexing} on:click={()=>action('/tools/index/rebuild',{})}>{stats?.indexing?'Rebuilding…':'Rebuild words index'}</button>
+    {:else if section==='Search'}
+      <h4>Find passages by meaning</h4>
+      <p>Build a passage index to find, play or save a moment when you remember the idea in different words. Word search is available during indexing.</p>
+      {#if passageCoverage}
+        <dl>
+          <dt>Passage index</dt>
+          <dd><strong>{passageStateLabel[passageCoverage.state]}</strong>{#if passageCoverage.total||passageCoverage.unplannedNotes} · {passageCountLabel(passageCoverage)}{/if}</dd>
+          {#if passageCoverage.state!=='disabled'}
+            <dt>Embedding destination</dt>
+            <dd>{modelDestination(settings,passageCoverage)}{#if passageCoverage.model} · {passageCoverage.model}{/if}</dd>
+          {/if}
+        </dl>
+        {#if passageCoverage.state==='disabled'}
+          {#if settings.search.search==='lex'}
+            <p>Set <code>journal.search</code> to <code>hybrid</code> in your configuration and restart DictaWhisper to enable meaning search.</p>
+          {:else if settings.search.embedHost.toLowerCase()==='any'}
+            <p>Choose this computer or a specific embedding host before building the passage index. Set <code>journal.embedHost</code> to <code>local</code> or a named Ollanet host in your configuration, then restart DictaWhisper.</p>
+          {:else}
+            <p>{passageCoverage.reason} Update the Search configuration below and restart DictaWhisper.</p>
+          {/if}
+        {:else}
+          <p>
+            Building covers {passageCoverage.eligibleNotes ? passageCoverage.eligibleNotes.toLocaleString()+' eligible recordings' : 'eligible recordings'} across the library.
+            The embedding host receives transcript passages, including any text that has yet to be embedded, and queries for meaning searches.
+            Pausing keeps the passages already indexed.
+          </p>
+          {#if passageCoverage.state==='offline'}<p role="status">Check that the configured host is reachable and serves the embedding model. Then retry indexing here.</p>{/if}
+          <div class="passage-actions">
+            <button
+              class={passageCoverage.enabled?'dw-btn-secondary':'dw-btn-primary'}
+              bind:this={passageControl}
+              disabled={busy||!connected}
+              aria-disabled={Boolean(passageAction)}
+              on:click={event=>updatePassageIndex(passageCoverage.enabled?'pause':'start',event.currentTarget)}
+            >
+              {#if passageCoverage.enabled}
+                {passageAction==='pause'?'Pausing…':'Pause passage indexing'}
+              {:else}
+                {passageAction==='start'?'Starting…':passageCoverage.state==='offline'?'Retry passage indexing':passageCoverage.state==='paused'?'Resume passage indexing':'Build passage index'}
+              {/if}
+            </button>
+            {#if passageCoverage.enabled&&passageCoverage.state==='offline'}
+              <button class="dw-btn-primary" disabled={busy||!connected} aria-disabled={Boolean(passageAction)} on:click={event=>updatePassageIndex('start',event.currentTarget)}>
+                {passageAction==='start'?'Starting…':'Retry passage indexing'}
+              </button>
+            {/if}
+          </div>
+        {/if}
+        {#if passageMessage}<p class="dw-status dw-tone-success" role="status">{passageMessage}</p>{/if}
+        {#if passageError}<p class="dw-error" role="alert">{passageError}</p>{/if}
+      {:else}
+        <p class="dw-muted">Passage index status is unavailable.</p>
+      {/if}
+      <details class="dw-disclosure">
+        <summary>Search configuration and maintenance</summary>
+        <p>Edit the configuration file under Advanced and restart DictaWhisper to change the mode, host or model.</p>
+        <dl>
+          <dt>Configured mode</dt><dd>{settings.search.search}</dd>
+          <dt>Embedding host selection</dt><dd>{settings.search.embedHost}</dd>
+          <dt>Embedding model preference</dt><dd>{settings.search.embedModel||'Automatic selection'}</dd>
+          <dt>Index file</dt><dd>{settings.search.index}</dd>
+          <dt>Words index</dt><dd>{stats?.notes||0} entries</dd>
+          {#if passageCoverage?.state==='offline'&&passageCoverage.reason}
+            <dt>Passage index details</dt><dd>{passageCoverage.reason}</dd>
+          {/if}
+        </dl>
+        <p>Search indexes can be rebuilt from saved transcripts. Rebuilding the words index uses the existing transcript text.</p>
+        <button class="dw-btn-secondary" disabled={busy||!connected||stats?.indexing} on:click={()=>action('/tools/index/rebuild',{})}>{stats?.indexing?'Rebuilding…':'Rebuild words index'}</button>
+      </details>
     {:else if section==='Data and maintenance'}
       <button class="dw-btn-secondary" on:click={()=>{open=false;dispatch('activity');}}>Open Activity · processing and retries</button>
       <details class="dw-disclosure" bind:open={maintenanceOpen.trash}><summary><AppIcon name="trash" size={16}/>Trash and recovery</summary>{#if maintenanceOpen.trash}<TrashPanel {connected}/>{/if}</details>
@@ -85,5 +210,6 @@
   code,pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;}button{margin:4px 6px 4px 0;}input{flex-shrink:0;}
   .configuration-note{padding:10px 12px;border-left:2px solid var(--dw-info);background:var(--dw-info-bg);margin-bottom:16px;}
   .model-setting{flex-direction:column;gap:6px;font-weight:600;}.model-setting select{width:100%;min-width:0;min-height:44px;}
+  .passage-actions{display:flex;flex-wrap:wrap;gap:6px;}
   @media(max-width:600px){header{padding:12px 16px;}nav{display:none;}.settings-layout{display:flex;}.settings-content{padding:16px;flex:1;}.section-picker{display:flex;align-items:center;padding:12px 16px;margin:0;border-bottom:1px solid var(--dw-border);font-size:13px;}.section-picker select{flex:1;min-width:0;min-height:44px;}header button{margin:0;}}
 </style>

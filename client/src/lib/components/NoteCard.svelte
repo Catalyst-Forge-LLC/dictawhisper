@@ -146,6 +146,7 @@
   $: passages = transcriptPassages(transcription.transcriptionJson, original);
   $: resultEvidence = transcription.evidence;
   $: resultReference = resultEvidence?.kind === 'passage' ? resultEvidence.reference : null;
+  $: resultByMeaning = resultEvidence?.kind === 'passage' && resultEvidence.match === 'meaning';
   $: requestedReference = passageRequest?.reference;
   $: activeSource = original ? 'original' : 'readable';
   $: activePassage = matchPassage(passages, activeSource, requestedReference, transcription.passageContext, transcription.transcriptionJson?.entryId);
@@ -518,12 +519,17 @@
       </span>
       {#if !expanded}
         {#if resultReference}
-          <span class="result-source">{resultReference.source === 'original' ? 'Original' : 'Readable'} match · Open passage</span>
+          <span class="result-source">
+            {#if resultByMeaning}Meaning match · {resultReference.source === 'original' ? 'Original' : 'Readable'}
+            {:else}{resultReference.source === 'original' ? 'Original' : 'Readable'} match{/if} · Open passage
+          </span>
         {:else if resultEvidence}
           <span class="result-source">{{ title: 'Title match', filename: 'Filename match', tags: 'Tag match', distributed: 'Matches across the entry' }[resultEvidence.kind] || 'Entry match'}</span>
         {/if}
         <span class="preview" class:source-preview={resultReference}>
-          {#if resultReference}
+          {#if resultReference && resultByMeaning}
+            {resultReference.quote}
+          {:else if resultReference}
             {@html markEntryMatch(resultReference.quote, query)}
           {:else if variant === 'hit' && query.trim()}
             {@html markPreview(

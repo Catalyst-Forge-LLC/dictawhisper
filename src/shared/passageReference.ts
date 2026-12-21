@@ -20,7 +20,7 @@ export type PassageReference = {
 };
 
 export type SearchEvidence =
-  | { kind: 'passage'; reference: PassageReference }
+  | { kind: 'passage'; reference: PassageReference; match?: 'meaning' }
   | { kind: 'title' | 'filename' | 'tags' | 'distributed' };
 
 export type PassageRevisions = {

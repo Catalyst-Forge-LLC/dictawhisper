@@ -3,12 +3,15 @@ import { config } from '../config.ts';
 import { configuredMachine, resolveOllanetMachine } from './ollanetLib.ts';
 
 const EMBED_NAME = /embed|nomic|mxbai|bge|e5|minilm|arctic/i;
+const EMBED_REQUEST_TIMEOUT_MS = 30_000;
 
 export type EmbedClient = {
   model: string;
   baseUrl: string;
   host: string;
-  embed(text: string): Promise<number[]>;
+  digest?: string;
+  embed(text: string, signal?: AbortSignal): Promise<number[]>;
+  embedMany(texts: string[], signal?: AbortSignal): Promise<number[][]>;
 };
 
 export type EmbedCandidate = {
@@ -16,6 +19,7 @@ export type EmbedCandidate = {
   baseUrl: string;
   names: string[];
   local: boolean;
+  digests?: Map<string, string>;
 };
 
 /** Which Ollama hosts may receive note text for embedding. */
@@ -41,7 +45,7 @@ export type EmbedResolution = {
 
 export type EmbedDeps = {
   listTargets: () => Promise<HostTarget[]>;
-  ollamaTags: (baseUrl: string, timeoutMs: number) => Promise<{ name: string }[]>;
+  ollamaTags: (baseUrl: string, timeoutMs: number) => Promise<{ name: string; digest?: string }[]>;
   resolveMachine: (machine: string) => Promise<HostTarget>;
 };
 
@@ -111,8 +115,9 @@ export function modelMatchesPreferred(name: string, preferred: string): boolean 
 export function pickEmbedName(names: string[], preferred = ''): string | null {
   const want = preferred.trim();
   if (want) {
-    const hit = names.find((name) => modelMatchesPreferred(name, want));
-    if (hit) return hit;
+    return names.find((name) => name === want)
+      || names.find((name) => modelMatchesPreferred(name, want))
+      || null;
   }
   return names.find((name) => EMBED_NAME.test(name)) || null;
 }
@@ -126,12 +131,6 @@ export function pickEmbedTarget(
   if (mode.kind === 'off') return null;
   const allowed = mode.kind === 'local' ? candidates.filter((row) => row.local) : candidates;
   const ranked = [...allowed].sort((a, b) => Number(b.local) - Number(a.local));
-  if (preferred.trim()) {
-    for (const row of ranked) {
-      const model = pickEmbedName(row.names, preferred);
-      if (model && modelMatchesPreferred(model, preferred)) return { ...row, model };
-    }
-  }
   for (const row of ranked) {
     const model = pickEmbedName(row.names, preferred);
     if (model) return { ...row, model };
@@ -188,12 +187,13 @@ export async function resolveEmbedClient(
         baseUrl,
         names: tags.map((tag) => tag.name),
         local: isLocalTarget(host),
+        digests: new Map(tags.map((tag) => [tag.name, tag.digest || ''])),
       });
     } catch {
       continue;
     }
     const soFar = pickEmbedTarget(candidates, mode, want);
-    if (soFar && (!want || modelMatchesPreferred(soFar.model, want))) {
+    if (soFar) {
       picked = soFar;
       break;
     }
@@ -209,8 +209,12 @@ export async function resolveEmbedClient(
       model,
       baseUrl,
       host,
-      async embed(text: string) {
-        return embedWithOllama(baseUrl, model, text);
+      digest: picked.digests?.get(model),
+      async embed(text: string, signal?: AbortSignal) {
+        return embedWithOllama(baseUrl, model, text, signal);
+      },
+      async embedMany(texts: string[], signal?: AbortSignal) {
+        return embedInputsWithOllama(baseUrl, model, texts, signal);
       },
     },
   };
@@ -220,29 +224,68 @@ export async function createEmbedClient(settings?: EmbedSettings): Promise<Embed
   return (await resolveEmbedClient(settings)).client;
 }
 
-export async function embedWithOllama(baseUrl: string, model: string, text: string): Promise<number[]> {
-  const clipped = text.slice(0, 8000);
-  const modern = await fetch(`${baseUrl.replace(/\/$/, '')}/api/embed`, {
+function validVector(value: unknown): value is number[] {
+  if (!Array.isArray(value) || !value.length || value.length > 8192 || !value.every(Number.isFinite)) return false;
+  const length = Math.hypot(...value);
+  return length > 0 && Number.isFinite(length);
+}
+
+export async function embedWithOllama(
+  baseUrl: string,
+  model: string,
+  text: string,
+  cancellation?: AbortSignal,
+): Promise<number[]> {
+  const [vector] = await embedInputsWithOllama(baseUrl, model, text, cancellation);
+  return vector;
+}
+
+async function embedInputsWithOllama(
+  baseUrl: string,
+  model: string,
+  input: string | string[],
+  cancellation?: AbortSignal,
+): Promise<number[][]> {
+  const items = (Array.isArray(input) ? input : [input]).map(text => text.slice(0, 8000));
+  if (!items.length) return [];
+  const url = baseUrl.replace(/\/$/, '');
+  const timeout = AbortSignal.timeout(EMBED_REQUEST_TIMEOUT_MS);
+  const signal = cancellation ? AbortSignal.any([cancellation, timeout]) : timeout;
+  const modern = await fetch(`${url}/api/embed`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, input: clipped }),
+    body: JSON.stringify({ model, input: typeof input === 'string' ? items[0] : items }),
+    redirect: 'error',
+    signal,
   });
   if (modern.ok) {
     const json = (await modern.json()) as { embeddings?: number[][]; embedding?: number[] };
-    const vector = json.embeddings?.[0] || json.embedding;
-    if (Array.isArray(vector) && vector.length) return vector;
+    const vectors = json.embeddings || (json.embedding ? [json.embedding] : []);
+    if (Array.isArray(vectors) && vectors.length === items.length && vectors.every(validVector)) return vectors;
+    throw new Error('Ollama returned an invalid embedding vector');
   }
-  const legacy = await fetch(`${baseUrl.replace(/\/$/, '')}/api/embeddings`, {
+  await modern.body?.cancel();
+  if (![404, 405, 501].includes(modern.status)) throw new Error(`Ollama embedding failed (${modern.status})`);
+  const vectors: number[][] = [];
+  for (const item of items) vectors.push(await embedLegacy(url, model, item, signal));
+  return vectors;
+}
+
+async function embedLegacy(url: string, model: string, prompt: string, signal: AbortSignal): Promise<number[]> {
+  const legacy = await fetch(`${url}/api/embeddings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, prompt: clipped }),
+    body: JSON.stringify({ model, prompt }),
+    redirect: 'error',
+    signal,
   });
   if (!legacy.ok) {
-    throw new Error(`ollama embed ${legacy.status} ${await legacy.text().catch(() => '')}`);
+    await legacy.body?.cancel();
+    throw new Error(`Ollama embedding failed (${legacy.status})`);
   }
   const json = (await legacy.json()) as { embedding?: number[] };
-  if (!Array.isArray(json.embedding) || !json.embedding.length) {
-    throw new Error('ollama embed returned no vector');
+  if (!validVector(json.embedding)) {
+    throw new Error('Ollama returned an invalid embedding vector');
   }
   return json.embedding;
 }
