@@ -819,9 +819,9 @@ export class JournalIndex {
 
   passageEntry(file: string) {
     return this.db.prepare(`
-      SELECT n.entry_id AS entryId, n.display_title AS title, n.basename, n.mtime_ms AS mtime
+      SELECT n.entry_id AS entryId, n.display_title AS title, n.basename, n.mtime_ms AS mtime, n.recording_day AS recordingDay
       FROM notes n WHERE n.json_file = ? AND ${PASSAGE_ELIGIBLE}
-    `).get(file) as { entryId: string; title: string; basename: string; mtime: number } | undefined;
+    `).get(file) as { entryId: string; title: string; basename: string; mtime: number; recordingDay: string | null } | undefined;
   }
 
   followUpFiles(entryId: string, limit: number): string[] {

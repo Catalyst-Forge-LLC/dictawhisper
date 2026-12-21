@@ -30,7 +30,7 @@ export function journalReviewOverview(range: JournalReviewRange): JournalReviewO
   return { range, recordingCount: journal().reviewRecordingCount(range), ...listReviewMoments(range) };
 }
 
-function reviewPassages(entry: EvidenceEntry) {
+export function reviewPassages(entry: EvidenceEntry) {
   const passages = passagesForSource(entry.json, 'original');
   const windows = passages.flatMap((passage, cueIndex) => (
     [...passageWindows(passage.text || '')].map(window => ({ ...window, cueIndex }))
@@ -40,7 +40,7 @@ function reviewPassages(entry: EvidenceEntry) {
 
 type ReviewWindow = ReturnType<typeof reviewPassages>['windows'][number];
 
-function prioritize(windows: ReviewWindow[]): ReviewWindow[] {
+export function prioritizeReviewWindows(windows: ReviewWindow[]): ReviewWindow[] {
   const decisions = windows.filter(({ text }) => DECISION_CUE.test(text));
   const questions = windows.filter(({ text }) => QUESTION_CUE.test(text));
   // Look throughout a long recording. Reserve space for chronological context when cue words are sparse.
@@ -62,7 +62,7 @@ export async function selectReviewEvidence(range: JournalReviewRange, signal?: A
   const windowCount = groups.reduce((count, group) => count + group.windows.length, 0);
   const ordered = groups.map(group => ({
     ...group,
-    windows: windowCount > MAX_SOURCES ? prioritize(group.windows) : group.windows,
+    windows: windowCount > MAX_SOURCES ? prioritizeReviewWindows(group.windows) : group.windows,
   }));
   const sources: JournalAnswerSource[] = [];
   // Share the passage budget across the selected recordings before taking additional windows from one.

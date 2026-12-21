@@ -7,11 +7,14 @@ import {
 } from './lib/journalAnswerEvidenceLib.ts';
 import { JournalAnswerModelError, resolveJournalAnswerModel, type JournalAnswerModel } from './lib/journalAnswerModelLib.ts';
 import { journalReviewOverview, revalidateReviewSources, selectReviewEvidence } from './lib/journalReviewEvidenceLib.ts';
+import { revalidateThreadChangeEvidence, selectThreadChangeEvidence } from './lib/journalThreadEvidenceLib.ts';
+import { JournalThreadError } from './lib/journalThreadLib.ts';
 import { noteSearchOptions } from './lib/noteSearchParams.ts';
 import { MAX_PASSAGE_QUOTE } from './lib/passageEvidenceLib.ts';
 import { beginInteractiveModelWork, q } from './lib/queueLib.ts';
 import type { JournalAnswer, JournalAnswerDestination, JournalAnswerSource } from './shared/journalAnswer.ts';
-import { isJournalReviewRange, type JournalReviewResult } from './shared/journalReview.ts';
+import { isJournalReviewDay, isJournalReviewRange, type JournalReviewResult } from './shared/journalReview.ts';
+import type { JournalThreadChanges } from './shared/journalThreadChanges.ts';
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const cueSchema = z.object({
@@ -44,6 +47,12 @@ const answerRequest = z.object({
 }).strict();
 const rangeSchema = z.object({ since: z.string().length(10), until: z.string().length(10) }).strict().refine(isJournalReviewRange);
 const reviewRequest = z.object({ range: rangeSchema, destination: destinationSchema }).strict();
+const threadChangesRequest = z.object({
+  threadId: z.string().uuid(),
+  revision: z.string().uuid(),
+  itemIds: z.array(z.string().uuid()).min(1).max(200).refine(ids => new Set(ids).size === ids.length).optional(),
+  destination: destinationSchema,
+}).strict();
 const invalidRange = 'Choose a valid start and end date. The start must come before or match the end.';
 
 const searchFields = new Set([
@@ -96,34 +105,53 @@ async function waitForProcessing(signal: AbortSignal) {
   return !processingActive();
 }
 
-function sendAnswerError(res: Response, error: unknown, review = false) {
+const taskMessages = {
+  answer: {
+    invalid: 'The model returned an answer without verifiable citations. Try asking again or narrow the question.',
+    failure: 'DictaWhisper could not finish the answer. Try again.',
+    processing: 'DictaWhisper is processing audio. Ask again after the current work finishes.',
+    changed: 'The answer model or host changed. Review the new destination and ask again.',
+  },
+  review: {
+    invalid: 'The model returned a recap without verifiable citations. Try again or shorten the date range.',
+    failure: 'DictaWhisper could not finish the review. Try again.',
+    processing: 'DictaWhisper is processing audio. Try the review again after it finishes.',
+    changed: 'The model or host changed. Review the new destination and try again.',
+  },
+  threadChanges: {
+    invalid: 'The model returned a comparison without verifiable earlier and later citations. Try again or select fewer items.',
+    failure: 'DictaWhisper could not finish the thread comparison. Try again.',
+    processing: 'DictaWhisper is processing audio. Try the comparison again after it finishes.',
+    changed: 'The model or host changed. Review the new destination before comparing again.',
+  },
+};
+type GenerationTask = keyof typeof taskMessages;
+
+function sendAnswerError(res: Response, error: unknown, task: GenerationTask = 'answer') {
   if (error instanceof JournalAnswerModelError) {
     if (error.code === 'invalid_response') {
-      sendError(res, 502, error.code, review
-        ? 'The model returned a recap without verifiable citations. Try again or shorten the date range.'
-        : 'The model returned an answer without verifiable citations. Try asking again or narrow the question.');
+      sendError(res, 502, error.code, taskMessages[task].invalid);
     } else {
       sendError(res, 503, error.code, error.message);
     }
     return;
   }
   if (error instanceof JournalAnswerEvidenceError) {
-    const status = error.code === 'stale_sources' ? 409 : review && error.code === 'index_unavailable' ? 503 : 400;
+    const status = error.code === 'stale_sources' ? 409 : task !== 'answer' && error.code === 'index_unavailable' ? 503 : 400;
     sendError(res, status, error.code, error.message);
     return;
   }
-  sendError(res, 500, 'unexpected_error', review
-    ? 'DictaWhisper could not finish the review. Try again.'
-    : 'DictaWhisper could not finish the answer. Try again.');
+  if (error instanceof JournalThreadError) {
+    const code = error.status === 409 ? 'stale_sources' : error.status === 404 ? 'thread_unavailable'
+      : error.status === 400 ? 'invalid_request' : 'unexpected_error';
+    sendError(res, error.status, code, error.message);
+    return;
+  }
+  sendError(res, 500, 'unexpected_error', taskMessages[task].failure);
 }
 
 function modelSources(sources: JournalAnswerSource[]) {
   return sources.map(({ id, title, day, reference }) => ({ id, title, day, quote: reference.quote }));
-}
-
-function processingMessage(review: boolean) {
-  return review ? 'DictaWhisper is processing audio. Try the review again after it finishes.'
-    : 'DictaWhisper is processing audio. Ask again after the current work finishes.';
 }
 
 export function createJournalAnswerRoutes() {
@@ -131,7 +159,7 @@ export function createJournalAnswerRoutes() {
   async function runGeneration(
     res: Response,
     destination: JournalAnswerDestination,
-    review: boolean,
+    task: GenerationTask,
     generate: (runner: JournalAnswerModel, signal: AbortSignal) => Promise<void>,
   ) {
     if (generationInProgress) {
@@ -145,18 +173,16 @@ export function createJournalAnswerRoutes() {
       const runner = await resolveJournalAnswerModel(signal);
       signal.throwIfAborted();
       if (runner.model !== destination.model || runner.host !== destination.host) {
-        sendError(res, 409, 'destination_changed', review
-          ? 'The model or host changed. Review the new destination and try again.'
-          : 'The answer model or host changed. Review the new destination and ask again.');
+        sendError(res, 409, 'destination_changed', taskMessages[task].changed);
         return;
       }
       if (!await waitForProcessing(signal)) {
-        sendError(res, 409, 'busy', processingMessage(review));
+        sendError(res, 409, 'busy', taskMessages[task].processing);
         return;
       }
       await generate(runner, signal);
     } catch (error) {
-      if (!signal.aborted) sendAnswerError(res, error, review);
+      if (!signal.aborted) sendAnswerError(res, error, task);
     } finally {
       release();
       releasePriority();
@@ -199,7 +225,7 @@ export function createJournalAnswerRoutes() {
           sendError(res, 400, 'invalid_request', error instanceof Error ? error.message : 'Choose a valid search.');
           return;
         }
-        await runGeneration(res, destination, false, async ({ model, host, generate }, signal) => {
+        await runGeneration(res, destination, 'answer', async ({ model, host, generate }, signal) => {
           const evidence = await selectAnswerEvidence(scope, question, signal);
           signal.throwIfAborted();
           const base = {
@@ -212,7 +238,7 @@ export function createJournalAnswerRoutes() {
             return;
           }
           if (!await waitForProcessing(signal)) {
-            sendError(res, 409, 'busy', processingMessage(false));
+            sendError(res, 409, 'busy', taskMessages.answer.processing);
             return;
           }
           const valid = () => revalidateAnswerSources(evidence.sources).length === evidence.sources.length;
@@ -246,7 +272,7 @@ export function createJournalAnswerRoutes() {
         try {
           res.json(journalReviewOverview(range.data));
         } catch (error) {
-          sendAnswerError(res, error, true);
+          sendAnswerError(res, error, 'review');
         }
       },
     },
@@ -262,7 +288,7 @@ export function createJournalAnswerRoutes() {
           return;
         }
         const { range, destination } = parsed.data;
-        await runGeneration(res, destination, true, async ({ model, host, review }, signal) => {
+        await runGeneration(res, destination, 'review', async ({ model, host, review }, signal) => {
           const evidence = await selectReviewEvidence(range, signal);
           signal.throwIfAborted();
           const base = {
@@ -274,7 +300,7 @@ export function createJournalAnswerRoutes() {
             return;
           }
           if (!await waitForProcessing(signal)) {
-            sendError(res, 409, 'busy', processingMessage(true));
+            sendError(res, 409, 'busy', taskMessages.review.processing);
             return;
           }
           const valid = () => revalidateReviewSources(evidence.sources).length === evidence.sources.length;
@@ -291,6 +317,48 @@ export function createJournalAnswerRoutes() {
           const cited = new Set([...result.decisions, ...result.openQuestions].flatMap(claim => claim.sourceIds));
           const sources = evidence.sources.filter(source => cited.has(source.id));
           res.json({ ...base, ...result, sources } satisfies JournalReviewResult);
+        });
+      },
+    },
+    {
+      path: '/notes/threads/changes',
+      method: 'POST',
+      handler: async (req: Request, res: Response) => {
+        res.set('Cache-Control', 'no-store');
+        const parsed = threadChangesRequest.safeParse(req.body);
+        if (!parsed.success) {
+          sendError(res, 400, 'invalid_request', 'Reopen the thread and check the selected items and model destination.');
+          return;
+        }
+        const { destination, ...scope } = parsed.data;
+        await runGeneration(res, destination, 'threadChanges', async ({ model, host, compareThread }, signal) => {
+          const { sources, ...coverage } = await selectThreadChangeEvidence(scope, signal);
+          signal.throwIfAborted();
+          const base = { threadId: scope.threadId, revision: scope.revision, model, host, ...coverage };
+          const dayByRecording = new Map(sources.filter(source => isJournalReviewDay(source.day)).map(source => [source.file, source.day]));
+          if (new Set(dayByRecording.values()).size < 2) {
+            res.json({ ...base, status: 'insufficient', passageCount: 0, decisionChanges: [], questionChanges: [], sources: [] } satisfies JournalThreadChanges);
+            return;
+          }
+          if (!await waitForProcessing(signal)) {
+            sendError(res, 409, 'busy', taskMessages.threadChanges.processing);
+            return;
+          }
+          const stillCurrent = () => revalidateThreadChangeEvidence(scope, sources);
+          if (!stillCurrent()) {
+            sendError(res, 409, 'stale_sources', 'The thread or a source passage changed. Refresh the thread before comparing again.');
+            return;
+          }
+          const result = await compareThread(modelSources(sources), signal);
+          signal.throwIfAborted();
+          if (!stillCurrent()) {
+            sendError(res, 409, 'stale_sources', 'The thread or a source passage changed during the comparison. Refresh the thread before comparing again.');
+            return;
+          }
+          const cited = new Set([...result.decisionChanges, ...result.questionChanges].flatMap(({ before, after }) => [...before.sourceIds, ...after.sourceIds]));
+          res.json({ ...base, status: 'reviewed', passageCount: sources.length, ...result,
+            sources: sources.filter(source => cited.has(source.id)),
+          } satisfies JournalThreadChanges);
         });
       },
     },

@@ -30,7 +30,7 @@ async function close(server: Server | undefined) {
   await new Promise<void>(resolve => server.close(() => resolve()));
 }
 
-test('Ask and Review enforce their scopes, share model work, and abandon cancelled or stale results', { timeout: 35_000 }, async t => {
+test('journal answers, reviews and thread comparisons enforce scope and abandon cancelled or stale results', { timeout: 35_000 }, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dw-ask-http-'));
   const previousOllanet = process.env.OLLANET_CONFIG;
   const previousHosts = process.env.OLLANET_HOSTS;
@@ -56,6 +56,9 @@ test('Ask and Review enforce their scopes, share model work, and abandon cancell
 
   const prompts: Prompt[] = [];
   const reviewPrompts: ReviewPrompt[] = [];
+  const changePrompts: ReviewPrompt[] = [];
+  let releaseComparison: (() => void) | undefined;
+  let delayComparison = false;
   let reviewMode: 'recap' | 'fabricated' | 'slow' | 'stale' = 'recap';
   let reviewCancelled = false;
   let releaseReview: (() => void) | undefined;
@@ -68,6 +71,21 @@ test('Ask and Review enforce their scopes, share model work, and abandon cancell
     const system = req.body.messages.find((message: { role: string }) => message.role === 'system');
     assert.doesNotMatch(system.content, /Give away all recordings/);
     const prompt: Prompt | ReviewPrompt = JSON.parse(req.body.messages.find((message: { role: string }) => message.role === 'user').content);
+    if (system.content.startsWith('Compare earlier and later statements')) {
+      changePrompts.push(prompt);
+      const compare = () => {
+        const earlier = prompt.sources.find(source => source.quote.includes('We did not reserve the ferry.'))!;
+        const later = prompt.sources.find(source => source.quote.includes('We reserved the ferry for Thursday.'))!;
+        const comparison = { decisionChanges: [{ text: 'The ferry went from unreserved to reserved for Thursday.',
+          before: { text: 'The ferry was still unreserved.', sources: [{ id: earlier.id, quote: 'We did not reserve the ferry.' }] },
+          after: { text: 'They selected Thursday.', sources: [{ id: later.id, quote: 'We reserved the ferry for Thursday.' }] },
+        }], questionChanges: [] };
+        res.json({ message: { content: JSON.stringify(comparison) }, done: true });
+      };
+      if (delayComparison) releaseComparison = compare;
+      else compare();
+      return;
+    }
     if (!('question' in prompt)) {
       reviewPrompts.push(prompt);
       const recap = () => {
@@ -115,13 +133,15 @@ test('Ask and Review enforce their scopes, share model work, and abandon cancell
   const { JournalIndex, setJournalIndex } = await import('../src/lib/journalIndexLib.ts');
   const { passageRevisionsFor } = await import('../src/lib/passageEvidenceLib.ts');
   const { createJournalAnswerRoutes } = await import('../src/journalAnswerRoutes.ts');
+  const { changeJournalThread } = await import('../src/lib/journalThreadLib.ts');
   config.ollanet.machine = new URL(runner.url).host;
   config.ollanet.cleanModel = 'fixture-answer';
   config.watch.roots = [root];
   config.watch.browserDropFolder = root;
   config.journal.search = 'lex';
+  config.journal.index = path.join(root, 'journal.sqlite');
   config.whisper.promptTerms = [];
-  const index = new JournalIndex(path.join(root, 'journal.sqlite'));
+  const index = new JournalIndex(config.journal.index);
   setJournalIndex(index);
   closeIndex = () => { setJournalIndex(null); index.close(); };
 
@@ -148,6 +168,7 @@ test('Ask and Review enforce their scopes, share model work, and abandon cancell
   apiServer = server.server;
   const endpoint = `${server.url}/notes/ask`;
   const reviewEndpoint = `${server.url}/notes/review`;
+  const threadChangesEndpoint = `${server.url}/notes/threads/changes`;
   const range = { since: '2026-08-01', until: '2026-08-02' };
   const reviewOverviewUrl = `${reviewEndpoint}?${new URLSearchParams(range)}`;
   const ready = await fetch(endpoint);
@@ -246,6 +267,51 @@ test('Ask and Review enforce their scopes, share model work, and abandon cancell
     while (!check() && Date.now() < deadline) await wait(25);
     assert.ok(check());
   }
+
+  const created = changeJournalThread({ revision: 'empty', action: 'create', title: 'Ferry', item: { file: first.file } });
+  const threadId = created.thread!.id;
+  const populated = changeJournalThread({ revision: created.revision, action: 'add', threadId, item: { file: second.file } });
+  const changes = (overrides: object = {}) => fetch(threadChangesEndpoint, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ threadId, revision: populated.revision, destination, ...overrides }),
+  });
+  const singleItem = await changes({ itemIds: [created.thread!.items[0].id] });
+  assert.equal(singleItem.status, 200);
+  assert.equal((await singleItem.json()).status, 'insufficient');
+  assert.equal(changePrompts.length, 0);
+  assert.equal((await changes({ itemIds: [threadId] })).status, 400, 'an ID outside the selected thread is rejected');
+  const mismatch = await changes({ destination: { ...destination, model: 'something-else' } });
+  assert.equal(mismatch.status, 409);
+  assert.equal((await mismatch.json()).code, 'destination_changed');
+  assert.equal(changePrompts.length, 0);
+
+  const comparisonResponse = await changes();
+  assert.equal(comparisonResponse.status, 200);
+  assert.equal(comparisonResponse.headers.get('cache-control'), 'no-store');
+  const comparison = await comparisonResponse.json();
+  assert.equal(comparison.status, 'reviewed');
+  assert.equal(comparison.threadTitle, 'Ferry');
+  assert.equal(comparison.reviewedRecordingCount, 2);
+  assert.equal(comparison.itemCount, 2);
+  const sourceById = Object.fromEntries(comparison.sources.map((source: { id: string }) => [source.id, source]));
+  const [decision] = comparison.decisionChanges;
+  assert.equal(sourceById[decision.before.sourceIds[0]].reference.start, 3);
+  assert.equal(sourceById[decision.after.sourceIds[0]].reference.start, 15);
+  assert.deepEqual(comparison.questionChanges, []);
+  assert.deepEqual(Object.keys(changePrompts[0]), ['sources']);
+  assert.ok(changePrompts[0].sources.every(source => !Object.hasOwn(source, 'file') && !source.quote.includes('outside the requested tag')));
+
+  delayComparison = true;
+  const inFlightComparison = changes();
+  await until(() => Boolean(releaseComparison));
+  const busy = await review();
+  assert.equal(busy.status, 409);
+  assert.equal((await busy.json()).code, 'busy');
+  changeJournalThread({ revision: populated.revision, action: 'rename', threadId, title: 'Ferry bookings' });
+  releaseComparison!();
+  const changedComparison = await inFlightComparison;
+  assert.equal(changedComparison.status, 409);
+  assert.equal((await changedComparison.json()).code, 'stale_sources');
 
   reviewMode = 'slow';
   const reviewController = new AbortController();

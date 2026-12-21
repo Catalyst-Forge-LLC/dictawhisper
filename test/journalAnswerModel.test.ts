@@ -215,3 +215,28 @@ test('review validates decisions and open questions as separate, cited categorie
   rejects({ ...review, decisions: [{ ...review.decisions[0], sources: [{ id: 'b', quote: 'Samira chose the hall.' }] }] });
   rejects({ ...review, openQuestions: [{ ...review.openQuestions[0], sources: [{ id: 'a', quote: 'How much will chairs cost?' }] }] });
 });
+
+test('thread changes need exact citations on both sides and strictly increasing known recording days', async () => {
+  const { validateJournalThreadChanges, JournalAnswerModelError } = await import('../src/lib/journalAnswerModelLib.ts');
+  const before = answer.claims[0];
+  const after = answer.claims[1];
+  const change = { text: 'The plan moved from waiting on the hall quote to choosing the library.', before, after };
+  const response = { decisionChanges: [change], questionChanges: [] };
+  assert.deepEqual(validateJournalThreadChanges(JSON.stringify(response), sources), {
+    decisionChanges: [{ text: change.text,
+      before: { text: before.text, sourceIds: ['a'] }, after: { text: after.text, sourceIds: ['b'] } }],
+    questionChanges: [],
+  });
+  const empty = { decisionChanges: [], questionChanges: [] };
+  assert.deepEqual(validateJournalThreadChanges(JSON.stringify(empty), sources), empty);
+
+  const rejects = (value: object, supplied = sources) => assert.throws(() => validateJournalThreadChanges(JSON.stringify(value), supplied),
+    error => error instanceof JournalAnswerModelError && error.code === 'invalid_response');
+  rejects({ ...response, decisionChanges: [{ ...change, before: after, after: before }] });
+  rejects({ ...response, decisionChanges: [{ ...change, after: before }] });
+  rejects({ ...response, decisionChanges: [{ ...change, after: { ...after, sources: [] } }] });
+  rejects({ ...response, decisionChanges: [{ ...change, after: { ...after, sources: [{ id: 'b', quote: 'A fabricated quotation.' }] } }] });
+  rejects({ ...response, questionChanges: [{ ...change, before: { ...before, sources: [...before.sources, ...after.sources] } }] });
+  rejects(response, [sources[0], { ...sources[1], day: sources[0].day }]);
+  rejects(response, [sources[0], { ...sources[1], day: '2026-11-31' }]);
+});

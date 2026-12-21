@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { config } from '../config.ts';
 import { isJournalReviewDay } from '../shared/journalReview.ts';
+import type { JournalThreadChangeScope } from '../shared/journalThreadChanges.ts';
 import {
   JOURNAL_THREAD_TITLE_LIMIT, type JournalThread, type JournalThreadChangeResult,
   type JournalThreadDetail, type JournalThreadItem, type JournalThreadList,
@@ -179,6 +180,23 @@ export function openJournalThread(value: unknown): JournalThreadDetail {
   const thread = store.threads.find(row => row.id === id.data);
   if (!thread) throw new JournalThreadError(404, 'This thread was deleted. Refresh the thread list.');
   return { revision: store.revision, thread: detail(thread) };
+}
+
+/** Resolve recorded membership without loading unrelated thread item sidecars. */
+export function readJournalThreadSelection(scope: JournalThreadChangeScope) {
+  const id = uuid.safeParse(scope.threadId);
+  if (!id.success) throw new JournalThreadError(400, 'Choose a thread from the library.');
+  const store = readStore();
+  if (store.revision !== scope.revision) throw new JournalThreadError(409, 'Threads changed since you opened them. Refresh and try again.');
+  const thread = store.threads.find(row => row.id === id.data);
+  if (!thread) throw new JournalThreadError(404, 'This thread was deleted. Refresh the thread list.');
+  if (!scope.itemIds) return { title: thread.title, items: thread.items };
+  const ids = new Set(scope.itemIds);
+  const items = thread.items.filter(item => ids.has(item.id));
+  if (!ids.size || ids.size !== scope.itemIds.length || ids.size !== items.length) {
+    throw new JournalThreadError(400, 'Choose current items from this thread.');
+  }
+  return { title: thread.title, items };
 }
 
 function threadItem(input: z.infer<typeof itemInput>, addedAt: string): StoredItem {
