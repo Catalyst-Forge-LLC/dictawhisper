@@ -118,7 +118,11 @@ Install once in PowerShell with `& ./scripts/setup-bark.ps1 -Python 'C:/path/to/
 
 Cleanup also extracts **MayDos**: possible actions stated in the transcript, including tentative intentions. Each starts as **Suggested** and can become **Selected**, **Done**, or **Dismissed**. Its source quote and available audio timing stay with it. Re-extraction preserves IDs and your status choices, keeping decided items even when the model omits them. Filter entries by any MayDos or a particular status.
 
-The MayDos view shows entries with Suggested or Selected actions by default. Cards and reader tabs distinguish active actions from all saved actions. Open the MayDos tab to Select, Mark done, Reopen, or Restore an action; More offers every status, and Undo is available for five seconds. Source quote expands to selectable text and Copy; Play source appears only when timing is grounded.
+Open **MayDos → Actions** to review individual actions across recordings. Switch between **Selected**, **Suggested**, **Done**, and **Dismissed**, or narrow the worklist by recording dates and tags. Use **Entries** to browse recordings with MayDos and review them in the reader. DictaWhisper remembers the Actions or Entries choice in this browser.
+
+Choose **Compare duplicates** to see possible repeats side by side, including their individual statuses and source quotes. Open or play either source when available, then use **Back to MayDos** to continue. Check the actions you want together and choose **Save group**. Reopen it from **Review group** to change membership or ungroup. Grouping preserves each action’s status and source. Suggestions use local action titles and work with the model offline.
+
+In a recording’s MayDos tab, use Select, Mark done, Reopen, or Restore. More offers every status, and Undo is available for five seconds. Expand **Source quote** to copy it. **Play source** appears when timing is available.
 
 Extract again refreshes suggestions while retaining stable IDs and selected, completed, and dismissed decisions. Out-of-date and failed extraction are explicit. Saved actions remain usable when the optional cleanup model is unavailable.
 

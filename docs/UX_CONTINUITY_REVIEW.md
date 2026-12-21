@@ -56,14 +56,14 @@ P1 = recurring completion/recovery or trust problem worth addressing in the next
 | --- | --- | --- | --- |
 | A: Connect everyday work | UX12, UX13, UX14 | Not started | Begin with the saved/waiting recording path. No production interactions verified by this review. |
 | B: Strengthen reading and date trust | UX18, UX16 | Not started | Date provenance needs additive index support; version UI must reuse existing acceptance safeguards. |
-| C: Reduce repeated review/setup | UX15, UX17 | Not started | MayDo worklist needs a full-dataset query. Saved views are local preferences, not synchronized records. |
+| C: Reduce repeated review/setup | UX15, UX17 | Worklist continued in UX27 | UX27 owns the MayDo worklist. Saved views are still proposed. |
 
 | Packet | State | Dependencies | Notes/issues | Acceptance/evidence |
 | --- | --- | --- | --- | --- |
 | UX12 Waiting recordings | Not started | Existing activity/process-now contract | Keep file stability checks and queue policy. | C12, pending |
 | UX13 Recovery destinations | Not started | Existing health/settings/activity contracts | Keep category counts separate until identity/deduplication is defined. | C13, pending |
 | UX14 Search/tag clarity | Not started | Add complete tag lookup contract | Do not search only loaded summaries or cap before matching. | C14, pending |
-| UX15 MayDo worklist | Not started | Add indexed, paginated action query | Develops deferred UX09; no ExoMetaCortex sync in this packet. | C15, pending |
+| UX15 MayDo worklist | Continued in UX27 | See the [UX27 worklist](LOCAL_JOURNAL_UX_REVIEW.md#ux27--review-maydos-across-recordings) | Develops deferred UX09 with source-backed duplicate grouping. | C15 shared with UX27 |
 | UX16 Focused reader | Not started | Existing version/reader state | Do not rename raw engine output “verbatim” or silently accept candidates. | C16, pending |
 | UX17 Saved views | Not started | UX14 canonical scope semantics | Needs preference schema/version and unavailable-filter handling. | C17, pending |
 | UX18 Honest date precision | Not started | Add date provenance to derived index | Preserve legacy clients/sorting while exposing uncertainty. | C18, pending |
@@ -113,6 +113,8 @@ Owners: `Transcriptions.svelte`, canonical filter/query helpers, `/notes/tags`, 
 **C14 acceptance:** a tag below the first 500 by frequency is findable; selected rare tags remain visible; two tags clearly mean AND. Test query+date+starred no-match recovery, named MayDos scope, history Back, paging beyond 50, and stale network responses. Counts must use their documented scope and selected entry must not be silently replaced.
 
 ## UX15: Review MayDos across recordings
+
+The worklist and duplicate review now belong to [UX27](LOCAL_JOURNAL_UX_REVIEW.md#ux27--review-maydos-across-recordings). The earlier proposal is retained below.
 
 **Result:** MayDos supports deciding what to do, with recordings as evidence and context.
 

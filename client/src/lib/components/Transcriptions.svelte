@@ -21,6 +21,7 @@
   import JournalReview from './JournalReview.svelte';
   import JournalThreads from './JournalThreads.svelte';
   import ThreadPicker from './ThreadPicker.svelte';
+  import MayDoWorklist from './MayDoWorklist.svelte';
   import SavedMoments from './SavedMoments.svelte';
   import FollowUpSource from './FollowUpSource.svelte';
   import { entryPresentation } from '../entryPresentation.js';
@@ -121,6 +122,12 @@
   let threadTarget = null;
   let threadSourceFile = '';
   let relatedSource = null;
+  let mayDoPresentation = 'actions';
+  let worklistMounted = false;
+  let worklistPanel;
+  let worklistVersion = 0;
+  let worklistSource = false;
+  let worklistScroll = 0;
   let savedMoments;
   let momentsOpen = false;
   let moments = [];
@@ -418,7 +425,7 @@
   }
 
   function saveReader(pause = false) {
-    if (!selectedFile || restoringReader || overlay) return;
+    if (!selectedFile || restoringReader || overlay || actionsVisible) return;
     const mountedFile = detailScroll?.querySelector('[data-entry-key]')?.dataset.entryKey;
     const audio = mountedFile === selectedFile ? detailScroll?.querySelector('audio') : null;
     const current = { ...readerState, scroll: mountedFile === selectedFile ? detailScroll.scrollTop : readerState.scroll,
@@ -435,7 +442,8 @@
     const passage = selectedPassage ? { ...selectedPassage, quote: undefined } : null;
     return { version: 1, anchor: session.anchors.get(committedKey) || null, returnFocusFile,
       returnFocusPlay, returnMoment, passage,
-      reader: selectedFile ? session.reader(selectedFile) : null, browseSort };
+      reader: selectedFile ? session.reader(selectedFile) : null, browseSort,
+      worklistSource: libraryView === 'maydos' && mayDoPresentation === 'actions' && worklistSource };
   }
 
   function writeInboxUrl(kind = 'replace') {
@@ -465,6 +473,7 @@
   }
 
   async function restoreList(anchor) {
+    if (mayDoActions) return;
     if (!anchor || !visibleItems.some(note => note.jsonFile === anchor.key)) {
       entryScroll?.scrollTo({ top: 0 });
       return;
@@ -666,9 +675,15 @@
     (requestBusy || browseBusy || !indexReady ? 'Updating entries…' : committedKey !== searchKey ? 'Could not update entries · previous results shown' : entryPage ? (entryPage.countKind === 'ranked' ? visibleItems.length + ' shown from ' + entryPage.total + ' ranked results · maximum ' + entryPage.candidateLimit : visibleItems.length + ' of ' + entryPage.total + ' entries') : 'Loading entries…');
 
   $: canAskResults = Boolean(connected && searching && !requestBusy && !browseBusy && committedKey === searchKey && visibleItems.length && pageParams);
+  $: mayDoActions = libraryView === 'maydos' && mayDoPresentation === 'actions';
+  $: if (mayDoActions) worklistMounted = true;
+  $: actionsVisible = mayDoActions && !worklistSource && !overlay;
+  $: actionFilters = { year: scope.year, month: scope.month, since: scope.since, until: scope.until, tags: selectedTags };
+  $: hasActionFilters = Boolean(filterYear || since || until || selectedTags.length);
   $: backTo = threadSession && threadSourceFile === selectedFile ? 'thread'
     : relatedSource?.to === selectedFile ? 'related'
     : reviewSession && reviewSourceFile === selectedFile ? 'review'
+    : mayDoActions && worklistSource ? 'maydos'
     : askSession ? 'answer' : '';
 
   $: selectedActivity = activityItems.find(item=>item.jsonFile===selectedFile) || (pendingItem?.jsonFile===selectedFile ? pendingItem : null);
@@ -772,7 +787,7 @@
 
   function openReview(event) {
     if (!reviewSession) reviewSession = {
-      range: initialReviewRange(filterState), trigger: event.currentTarget, originFile: selectedFile,
+      range: initialReviewRange(filterState), trigger: event.currentTarget, originFile: selectedFile, returnToActions: actionsVisible,
     };
     void showReview();
   }
@@ -785,6 +800,7 @@
     overlay = '';
     reviewSourceFile = '';
     await restoreOverlayOrigin(closed);
+    if (closed.returnToActions) worklistSource = false;
     await tick();
     const trigger = closed.trigger?.getClientRects().length ? closed.trigger : null;
     (trigger || (selectedFile && compactMedia?.matches ? detailHeading : reviewShortcut || searchInput))?.focus({ preventScroll: true });
@@ -834,7 +850,7 @@
 
   function openThreads(event) {
     if (!threadSession) threadSession = {
-      originFile: selectedFile, priorOverlay: overlay, trigger: event.currentTarget,
+      originFile: selectedFile, priorOverlay: overlay, trigger: event.currentTarget, returnToActions: actionsVisible,
     };
     if (event.detail?.threadId) {
       threadId = { id: event.detail.threadId };
@@ -851,6 +867,7 @@
     overlay = '';
     threadSourceFile = '';
     await restoreOverlayOrigin(closed);
+    if (closed.returnToActions) worklistSource = false;
     if (closed.priorOverlay === 'review' && reviewSession) return showReview();
     await tick();
     const trigger = closed.trigger?.getClientRects?.().length ? closed.trigger : null;
@@ -863,7 +880,31 @@
     void openEntry({ file: source.file, reference: source.reference, tab: 'transcript', play }, { focus: true });
   }
 
-  const returnActions = { thread: showThreads, review: showReview, answer: showAsk, related: backToRelated };
+  const returnActions = { thread: showThreads, review: showReview, answer: showAsk, related: backToRelated, maydos: closeDetail };
+
+  function setMayDoPresentation(presentation) {
+    if (presentation === mayDoPresentation) return;
+    saveListAnchor();
+    saveReader(true);
+    mayDoPresentation = presentation;
+    worklistSource = false;
+    try { localStorage.setItem('dw.maydo-presentation', presentation); } catch { /* Use the view in memory. */ }
+    void tick().then(() => {
+      if (presentation === 'entries') void restoreList(session.anchors.get(committedKey));
+      else entryScroll?.scrollTo({ top: worklistScroll });
+    });
+  }
+
+  async function focusMayDoWorklist() {
+    await tick();
+    entryScroll?.scrollTo({ top: worklistScroll });
+    worklistPanel?.focusPanel();
+  }
+
+  function openMayDoSource({ detail: { item, play } }) {
+    markSource('maydos', item.file);
+    void openEntry({ file: item.file, reference: item.reference, tab: item.reference ? 'transcript' : 'maydos', play }, { focus: true });
+  }
 
   async function reviewAskTranscript() {
     const file = askSession?.scope.file;
@@ -885,7 +926,10 @@
   }
   function jumpDate(date) {
     setDates(date); if (window.innerWidth < 1200) navigationOpen = false;
-    if (compactMedia?.matches) void tick().then(() => (selectedFile ? detailHeading : searchInput)?.focus({ preventScroll: true }));
+    if (compactMedia?.matches) void tick().then(() => {
+      if (actionsVisible) worklistPanel?.focusPanel();
+      else (selectedFile ? detailHeading : searchInput)?.focus({ preventScroll: true });
+    });
   }
   function toggleMayDoStatus(status) {
     const current = scopeOf(inboxState()).mayDos;
@@ -896,13 +940,22 @@
   function setSort(value) { sortChoice = value; if (!searchQuery.trim()) browseSort = value; }
 
   function chooseLibrary(view) {
+    if (view === 'maydos' && mayDoActions) {
+      if (window.innerWidth < 1200) navigationOpen = false;
+      overlay = '';
+      if (worklistSource) void closeDetail();
+      else void focusMayDoWorklist();
+      return;
+    }
     navigationRequest += 1;
     saveListAnchor(); saveReader(); writeInboxUrl();
+    worklistSource = false;
     if (overlay === 'threads') overlay = '';
     assignFilters(clearOptionalFilters({ ...inboxState(), view, q: '', sort: '', mode: '' }));
     browseSort = ''; wasSearching = false; if (window.innerWidth < 1200) navigationOpen = false;
     writeInboxUrl('push');
-    if (compactMedia?.matches) void tick().then(() => (selectedFile ? detailHeading : searchInput)?.focus({ preventScroll: true }));
+    if (view === 'maydos' && mayDoPresentation === 'actions') void focusMayDoWorklist();
+    else if (compactMedia?.matches) void tick().then(() => (selectedFile ? detailHeading : searchInput)?.focus({ preventScroll: true }));
   }
 
   function applyNote(data) {
@@ -934,13 +987,20 @@
     const jump = Boolean(reference || intent.audioOnly);
     focus = !keepFocus && (focus || Boolean(intent.keyboard) || Boolean(compactMedia?.matches));
     if (!jsonFile) return;
+    const enteringWorklistSource = mayDoActions && kind !== 'none' && !worklistSource;
+    if (enteringWorklistSource && actionsVisible) worklistScroll = entryScroll?.scrollTop || 0;
     if (selectedFile === jsonFile && !detailError && !jump && !intent.moment) {
-      if (overlay) {
-        overlay = '';
+      const closedOverlay = Boolean(overlay);
+      overlay = '';
+      if (enteringWorklistSource) {
+        worklistSource = true;
+        writeInboxUrl();
+      }
+      if (intent.tab) onReaderTab({ detail: { tab: intent.tab } });
+      if (focus || closedOverlay) {
         await tick();
         detailHeading?.focus({ preventScroll: true });
       }
-      if (intent.tab) onReaderTab({ detail: { tab: intent.tab } });
       return;
     }
     if (kind !== 'none') navigationRequest += 1;
@@ -948,6 +1008,7 @@
     saveReader(true);
     overlay = '';
     if (kind !== 'none') writeInboxUrl();
+    if (enteringWorklistSource) worklistSource = true;
     const request = ++detailRequest;
     selectedFile = jsonFile;
     returnFocusFile = jsonFile;
@@ -1023,6 +1084,8 @@
   async function closeDetail() {
     navigationRequest += 1;
     saveReader(true); saveListAnchor(); writeInboxUrl();
+    const returnToWorklist = mayDoActions && worklistSource;
+    worklistSource = false;
     const file = returnFocusFile || selectedFile;
     const play = returnFocusPlay;
     const momentOrigin = returnMoment;
@@ -1030,7 +1093,8 @@
     selectedPassage = null; passageRequest = null; selectedMoment = null;
     returnFocusPlay = false; returnMoment = null;
     writeInboxUrl('push');
-    await restoreCardFocus(file, play, momentOrigin);
+    if (returnToWorklist) await focusMayDoWorklist();
+    else await restoreCardFocus(file, play, momentOrigin);
   }
 
   async function stepEntry(direction) {
@@ -1056,13 +1120,13 @@
   async function extractNoteMayDos(jsonFile) {
     if (!connected) throw new Error('Reconnect before extracting actions.');
     const data = await postJson('/notes/may-dos/extract', { file: jsonFile });
-    applyNote(data); await loadMeta();
+    applyNote(data); worklistVersion += 1; await loadMeta();
     if (isHitMode()) await runRemoteFilter();
   }
   async function setMayDoStatus(jsonFile, id, status, expectedStatus) {
     if (!connected) throw new Error('Reconnect before changing this action.');
     const data = await postJson('/note', { file: jsonFile, mayDo: { id, status, expectedStatus } });
-    applyNote(data); void loadMeta();
+    applyNote(data); worklistVersion += 1; void loadMeta();
     if (isHitMode()) void runRemoteFilter();
   }
 
@@ -1231,6 +1295,7 @@
 
   function onTranscription(data) {
     upsertNote(data);
+    if (worklistMounted) worklistVersion += 1;
     scheduleFilter(searchKey);
     if (data?.jsonFile && selectedFile === data.jsonFile && !selectedNote?.transcriptionJson?._pending) void hydrateNote(data.jsonFile).catch(error=>detailError=error.message);
   }
@@ -1246,6 +1311,7 @@
     const previousMoment = returnMoment;
     const parsed = applyInboxUrl();
     const snapshot = history.state?.dwWorkspace;
+    worklistSource = Boolean(parsed.file && snapshot?.worklistSource);
     browseSort = snapshot?.browseSort || (!parsed.q.trim() ? parsed.sort : '');
     wasSearching = Boolean(parsed.q.trim());
     if (snapshot?.reader && parsed.file && !session.readers.has(parsed.file)) session.readers.set(parsed.file, snapshot.reader);
@@ -1268,13 +1334,14 @@
       await showReview();
     } else if (threadSession && previousFile === threadSourceFile && (parsed.file || '') === threadSession.originFile) {
       await showThreads();
-    } else if (!parsed.file) await restoreCardFocus(returnFocusFile, previousPlay, previousMoment);
+    } else if (actionsVisible) await focusMayDoWorklist();
+    else if (!parsed.file) await restoreCardFocus(returnFocusFile, previousPlay, previousMoment);
   }
 
   function saveWorkspace() { saveListAnchor(); saveReader(); saveSession(); }
 
   function onPaneResize() {
-    if (compactMedia.matches && entryScroll?.contains(document.activeElement) && selectedFile) detailHeading?.focus({ preventScroll: true });
+    if (compactMedia.matches && !actionsVisible && entryScroll?.contains(document.activeElement) && selectedFile) detailHeading?.focus({ preventScroll: true });
   }
 
   onMount(() => {
@@ -1282,6 +1349,7 @@
     try {
       const saved = JSON.parse(sessionStorage.getItem('dw.workspace.v1') || '{}');
       if (saved.version === 1) session = createWorkspaceSession(saved);
+      if (localStorage.getItem('dw.maydo-presentation') === 'entries') mayDoPresentation = 'entries';
     } catch { /* Ignore obsolete or unavailable storage. */ }
     compactMedia = window.matchMedia('(max-width: 959px)');
     compactMedia.addEventListener('change', onPaneResize);
@@ -1298,6 +1366,7 @@
     void runRemoteFilter();
     void loadMeta();
     const snapshot = history.state?.dwWorkspace;
+    worklistSource = Boolean(parsed.file && snapshot?.worklistSource);
     if (parsed.file) void openEntry({ file: parsed.file, reference: snapshot?.passage, momentOrigin: snapshot?.returnMoment,
       returnFocusPlay: snapshot?.returnFocusPlay }, { kind: 'none', cue: landCue });
     writeInboxUrl();
@@ -1390,9 +1459,24 @@
 
     </div>
   </LibraryRail>
-  <div class="entry-workspace" class:with-detail={selectedFile || overlay}>
-    <EntryListPane loading={requestBusy || moreBusy} hiddenOnMobile={Boolean(selectedFile || overlay)} bind:scrollElement={entryScroll} on:scroll={() => saveListAnchor()}>
+  <div class="entry-workspace" class:with-detail={!mayDoActions && (selectedFile || overlay)}>
+    <EntryListPane loading={!mayDoActions && (requestBusy || moreBusy)} hiddenOnMobile={Boolean(!mayDoActions && (selectedFile || overlay))}
+      hidden={mayDoActions && !actionsVisible} regionName={mayDoActions ? 'MayDo actions' : 'Entry cards'}
+      bind:scrollElement={entryScroll} on:scroll={() => saveListAnchor()}>
     <div slot="search" class="dw-card search-card">
+      {#if libraryView === 'maydos'}
+        <div class="maydo-view-status">
+          <div class="dw-segmented" role="group" aria-label="MayDo presentation">
+            <button type="button" class:is-on={mayDoActions} aria-pressed={mayDoActions} on:click={() => setMayDoPresentation('actions')}>Actions</button>
+            <button type="button" class:is-on={!mayDoActions} aria-pressed={!mayDoActions} on:click={() => setMayDoPresentation('entries')}>Entries</button>
+          </div>
+          {#if mayDoActions}<button class="dw-btn-secondary dw-btn-compact dw-with-icon" class:filters-active={hasActionFilters}
+            aria-expanded={filtersOpen} bind:this={filterButton} aria-controls="note-filters" on:click={() => (filtersOpen = !filtersOpen)}><AppIcon name="filter" size={16}/>Date filters</button>{/if}
+          <details><summary>More</summary><button class="dw-text-btn" on:click={() => dispatch('backfill')}>Extract from older entries</button></details>
+          {#if mayDoJob?.id && (mayDoJob.running || mayDoJob.remaining || mayDoJob.failed)}<button class="dw-text-btn" on:click={() => dispatch('backfill')}>Backfill · {mayDoJob.state} · {mayDoJob.processed}/{mayDoJob.total}</button>{/if}
+        </div>
+      {/if}
+      {#if !mayDoActions}
       <div class="search">
         <span class="search-symbol"><AppIcon name="search" size={18}/></span>
         <input class="dw-input" type="search" bind:this={searchInput} bind:value={searchQuery} on:keydown={event => { if (event.key === 'Enter') submitSearch(); }} placeholder="Search entries" aria-label="Search entries" />
@@ -1425,13 +1509,13 @@
           {/if}
         </div>
       {/if}
-      {#if libraryView === 'maydos'}
-        <div class="maydo-view-status"><details><summary>More</summary><button class="dw-text-btn" on:click={() => dispatch('backfill')}>Extract from older entries</button></details>{#if mayDoJob?.id && (mayDoJob.running || mayDoJob.remaining || mayDoJob.failed)}<button class="dw-text-btn" on:click={() => dispatch('backfill')}>Backfill · {mayDoJob.state} · {mayDoJob.processed}/{mayDoJob.total}</button>{/if}</div>
       {/if}
-      {#if optionalFilters}
+      {#if mayDoActions ? hasActionFilters : optionalFilters}
         <div class="active-filters" aria-label="Active filters">
-          {#if mayDoFilter}<button class="dw-chip is-active" on:click={() => (mayDoFilter = '')}>MayDos · {mayDoFilter === 'any' ? 'Any status' : mayDoFilter} ×</button>{/if}
-          {#each mayDoStatuses as status}<button class="dw-chip is-active" aria-label={`Remove ${status} status filter`} on:click={() => { mayDoStatuses = mayDoStatuses.filter(value => value !== status); }}>{status} ×</button>{/each}
+          {#if !mayDoActions}
+            {#if mayDoFilter}<button class="dw-chip is-active" on:click={() => (mayDoFilter = '')}>MayDos · {mayDoFilter === 'any' ? 'Any status' : mayDoFilter} ×</button>{/if}
+            {#each mayDoStatuses as status}<button class="dw-chip is-active" aria-label={`Remove ${status} status filter`} on:click={() => { mayDoStatuses = mayDoStatuses.filter(value => value !== status); }}>{status} ×</button>{/each}
+          {/if}
           {#if filterYear}<button class="dw-chip is-active" aria-label="Remove date filter" on:click={() => setDates(chooseCalendarDate(''))}>{filterYear}{filterMonth ? ' · ' + MONTHS[Number(filterMonth) - 1] : ''} ×</button>{/if}
           {#each selectedTags as tag}<button class="dw-chip is-active" aria-label={'Remove tag ' + tag} on:click={() => toggleTag(tag)}>{tag} ×</button>{/each}
           {#if calendarDay}
@@ -1440,22 +1524,25 @@
             {#if since}<button class="dw-chip is-active" on:click={() => (since = '')}>From {since} ×</button>{/if}
             {#if until}<button class="dw-chip is-active" on:click={() => (until = '')}>To {until} ×</button>{/if}
           {/if}
-          {#if starredOnly}<button class="dw-chip is-active" on:click={() => (starredOnly = false)}>Starred ×</button>{/if}
-          {#if noteFilter === 'unreadable'}<button class="dw-chip is-active" on:click={() => (noteFilter = 'all')}>Unreadable audio ×</button>{/if}
-          {#if folderFilter}<button class="dw-chip is-active" on:click={() => (folderFilter = '')}>{folderFilter} ×</button>{/if}
+          {#if !mayDoActions}
+            {#if starredOnly}<button class="dw-chip is-active" on:click={() => (starredOnly = false)}>Starred ×</button>{/if}
+            {#if noteFilter === 'unreadable'}<button class="dw-chip is-active" on:click={() => (noteFilter = 'all')}>Unreadable audio ×</button>{/if}
+            {#if folderFilter}<button class="dw-chip is-active" on:click={() => (folderFilter = '')}>{folderFilter} ×</button>{/if}
+          {/if}
           <button class="dw-text-btn" on:click={clearFilters}>Clear filters</button>
         </div>
       {/if}
       {#if filtersOpen}
-        <div class="filter-row" id="note-filters" role="group" aria-label="Entry filters">
-          <fieldset class="maydo-filters"><legend>MayDo statuses (any selected)</legend>
+        <div class="filter-row" id="note-filters" role="group" aria-label={mayDoActions ? 'MayDo dates' : 'Entry filters'}>
+          {#if !mayDoActions}<fieldset class="maydo-filters"><legend>MayDo statuses (any selected)</legend>
             <label><input type="checkbox" checked={mayDoFilter === 'any'} on:change={event => { mayDoFilter = event.target.checked ? 'any' : ''; mayDoStatuses = []; }} />Any saved MayDos</label>
             {#each MAY_DO_STATUSES as status}<label><input type="checkbox" checked={activeStatuses.includes(status)} on:change={() => toggleMayDoStatus(status)} />{status[0].toUpperCase() + status.slice(1)}</label>{/each}
-          </fieldset>
+          </fieldset>{/if}
           <label class="filter-field">Year<select class="dw-input dw-select" value={filterYear} on:change={event => setDates(chooseCalendarDate(event.target.value))}><option value="">All years</option>{#each yearCounts as row}<option value={row.year}>{row.year}</option>{/each}</select></label>
           <label class="filter-field">Month<select class="dw-input dw-select" value={filterMonth} on:change={event => setDates(chooseCalendarDate(filterYear, event.target.value))} disabled={!filterYear}><option value="">All months</option>{#each MONTHS as month, index}<option value={String(index + 1).padStart(2, '0')}>{month}</option>{/each}</select></label>
           <label class="filter-field">From<input class="dw-input dw-select" type="date" value={since} on:change={event => setDates(chooseCustomDate(event.target.value, until))} /></label>
           <label class="filter-field">To<input class="dw-input dw-select" type="date" value={until} on:change={event => setDates(chooseCustomDate(since, event.target.value))} /></label>
+          {#if !mayDoActions}
           <label class="filter-field">Folder<select class="dw-input dw-select" bind:value={folderFilter}><option value="">View default</option><option value="unfiled">Unfiled</option><option value="holding">Holding</option></select></label>
           <label class="filter-field"><input type="checkbox" checked={noteFilter === 'unreadable'} on:change={event => (noteFilter = event.target.checked ? 'unreadable' : 'all')} />Unreadable audio</label>
           {#if canChooseMeaning || modeChoice}<label class="filter-field">Search mode
@@ -1465,12 +1552,18 @@
               <option value="hybrid">Words and meaning</option>
             </select>
           </label>{/if}
+          {/if}
           <button class="dw-text-btn" on:click={clearFilters}>Clear filters</button>
-          <button class="dw-text-btn" on:click={resetView}>Reset view</button>
+          {#if !mayDoActions}<button class="dw-text-btn" on:click={resetView}>Reset view</button>{/if}
           <button class="dw-btn-secondary dw-btn-compact" on:click={() => { filtersOpen = false; filterButton.focus(); }}>Close filters</button>
         </div>
       {/if}
     </div>
+    {#if worklistMounted}
+      <MayDoWorklist bind:this={worklistPanel} {connected} hidden={!actionsVisible} filters={actionFilters} version={worklistVersion}
+        saveStatus={setMayDoStatus} on:source={openMayDoSource} />
+    {/if}
+    {#if !mayDoActions}
             {#if inboxError}<p class="dw-error" role="alert">{inboxError} <button class="dw-text-btn" on:click={refreshResults}>Retry updating entries</button></p>{/if}
     {#if !visibleItems.length && (requestBusy || browseBusy || !indexReady)}
       <p class="dw-empty">{showHits ? 'Searching…' : 'Loading notes…'}</p>
@@ -1507,19 +1600,22 @@
           />
       </section>
     {/if}
+    {/if}
     <div slot="paging" class="paging-controls" aria-live="polite">
+      {#if !mayDoActions}
       {#if moreError}<p class="dw-error" role="alert">{moreError}</p>{/if}
       {#if cursorExpired}<button class="dw-btn-secondary" disabled={requestBusy} on:click={refreshResults}>Refresh results</button>
       {:else if entryPage?.hasMore}<button class="dw-btn-secondary" disabled={requestBusy || moreBusy || committedKey !== searchKey} on:click={loadMore}>{moreBusy ? 'Loading more…' : moreError ? 'Retry loading more' : 'Load more'}</button>{/if}
       {#if entryPage && !entryPage.hasMore && entryPage.total > 50}<p bind:this={pagingComplete} tabindex="-1">All {entryPage.total} {entryPage.countKind === 'ranked' ? 'ranked results' : 'entries'} loaded.</p>{/if}
       {#if !passageCoverage && entryPage?.countKind === 'ranked' && searching}<button class="dw-text-btn" on:click={() => switchSearchMode('lex')}>Search words only</button>{/if}
+      {/if}
     </div>
     </EntryListPane>
       {#if selectedFile}
-        <EntryReader title={entryPresentation(selectedNote || { jsonFile: selectedFile }).title} dateLabel={entryPresentation(selectedNote || { jsonFile: selectedFile }).dateLabel} starred={Boolean(selectedNote?.transcriptionJson?.starred)} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} previousDisabled={requestBusy || committedKey !== searchKey || !adjacentEntry(visibleItems, selectedFile, -1)} nextDisabled={requestBusy || committedKey !== searchKey || (!adjacentEntry(visibleItems, selectedFile, 1) && (!entryPage?.hasMore || cursorExpired || !visibleItems.some(note => note.jsonFile === selectedFile)))} panelHidden={Boolean(overlay)} {backTo} bind:heading={detailHeading} bind:scrollElement={detailScroll} on:scroll={() => saveReader()} on:previous={() => stepEntry(-1)} on:next={() => stepEntry(1)} on:close={closeDetail} on:backto={event => returnActions[event.detail]?.()} on:star={() => starNote(selectedFile, !selectedNote?.transcriptionJson?.starred)}>
+        <EntryReader title={entryPresentation(selectedNote || { jsonFile: selectedFile }).title} dateLabel={entryPresentation(selectedNote || { jsonFile: selectedFile }).dateLabel} starred={Boolean(selectedNote?.transcriptionJson?.starred)} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} previousDisabled={requestBusy || committedKey !== searchKey || !adjacentEntry(visibleItems, selectedFile, -1)} nextDisabled={requestBusy || committedKey !== searchKey || (!adjacentEntry(visibleItems, selectedFile, 1) && (!entryPage?.hasMore || cursorExpired || !visibleItems.some(note => note.jsonFile === selectedFile)))} panelHidden={Boolean(overlay || actionsVisible)} {backTo} bind:heading={detailHeading} bind:scrollElement={detailScroll} on:scroll={() => saveReader()} on:previous={() => stepEntry(-1)} on:next={() => stepEntry(1)} on:close={closeDetail} on:backto={event => returnActions[event.detail]?.()} on:star={() => starNote(selectedFile, !selectedNote?.transcriptionJson?.starred)}>
             {#if cursorExpired}<p class="outside-results" role="status">Results changed or expired. <button class="dw-text-btn" disabled={requestBusy} on:click={refreshResults}>Refresh results</button></p>
             {:else if moreError}<p class="dw-error" role="alert">{moreError} <button class="dw-text-btn" on:click={loadMore}>Retry loading more</button></p>{/if}
-            {#if outsideResults}<p class="outside-results" role="status">This entry is outside the current results. <button class="dw-text-btn" on:click={closeDetail}>Close entry</button></p>{/if}
+            {#if outsideResults && !mayDoActions}<p class="outside-results" role="status">This entry is outside the current results. <button class="dw-text-btn" on:click={closeDetail}>Close entry</button></p>{/if}
             {#if selectedMoment?.textStale || selectedMoment?.audioStale}
               <p class="outside-results" role="status">{selectedMoment.textStale ? 'The transcript changed since you saved this moment.' : ''} {selectedMoment.audioStale ? 'The saved audio position is unavailable.' : ''}</p>
             {/if}

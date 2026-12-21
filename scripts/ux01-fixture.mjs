@@ -34,10 +34,11 @@ const continuityFixture = process.env.DICTA_FIXTURE_CONTINUITY === '1';
 const personalFixture = process.env.DICTA_FIXTURE_PERSONAL === '1';
 const reviewFixture = process.env.DICTA_FIXTURE_REVIEW === '1';
 const changeFixture = process.env.DICTA_FIXTURE_CHANGES === '1';
+const mayDoWorklistFixture = process.env.DICTA_FIXTURE_MAYDO_WORKLIST === '1';
 const threadFixture = changeFixture || process.env.DICTA_FIXTURE_THREADS === '1';
 const meaningFixture = answerFixture || cleanupPreviewFixture || continuityFixture || reviewFixture || changeFixture || process.env.DICTA_FIXTURE_MEANING === '1';
-const smallFixture = meaningFixture || personalFixture || threadFixture;
-const momentFixture = meaningFixture || threadFixture || process.env.DICTA_FIXTURE_MOMENTS === '1';
+const smallFixture = meaningFixture || personalFixture || threadFixture || mayDoWorklistFixture;
+const momentFixture = meaningFixture || threadFixture || mayDoWorklistFixture || process.env.DICTA_FIXTURE_MOMENTS === '1';
 config.watch.roots=[root]; config.watch.browserDropFolder=path.join(root,'captures');
 config.journal.search='lex';config.journal.index=path.join(root,'journal.sqlite');config.http.tailscale=false;config.http.port=17778;
 config.queues.transcription.active=false; config.queues.processing.active=false;
@@ -237,6 +238,22 @@ for (const i of smallFixture ? [191, 194, 197] : Array.from({ length: 200 }, (_,
       : 'We switched to the aluminum rain diverter. Leena confirmed she will install it on Thursday.';
     json.text = json.segments.map(segment => segment.text).join('\n\n');
   }
+  if (mayDoWorklistFixture) {
+    const sourceQuote = i === 191 ? 'I need to order a copper mounting bracket from the supplier tomorrow.'
+      : i === 194 ? 'I already ordered that copper mounting bracket from the supplier.'
+      : 'We might still need to order a copper mounting bracket for the second door.';
+    const start = i === 191 ? 6 : i === 194 ? 45 : 10;
+    const status = i === 191 ? 'selected' : i === 194 ? 'done' : 'suggested';
+    const title = i === 197 ? 'Order copper mounting bracket for second door' : 'Order a copper mounting bracket';
+    json.displayTitle = i === 191 ? 'Garage plan' : i === 194 ? 'Supplier call' : 'Second door idea';
+    json.segments = [{ text: 'I am catching up on the garage work.', start: 0, end: 3 },
+      { text: sourceQuote, start, end: start + 6 }];
+    json.text = json.segments.map(segment => segment.text).join('\n\n');
+    delete json.cleanedTranscription;
+    delete json.playbackCues;
+    json.mayDos = [{ id: `fixture-action-${i}`, title, sourceQuote, status, start, end: start + 6 }];
+    json.mayDoExtraction = { version: 1, sourceKind: 'original', sourceHash: mayDoSourceHash(json.text) };
+  }
   if (i === 193 && process.env.DICTA_FIXTURE_PARAGRAPHS === '1') {
     const sentences = Array.from({length:26}, (_,n) => `Planning step ${n+1} is to review the kitchen measurements before ordering materials.`);
     json.text = json.cleanedTranscription = sentences.join(' ');
@@ -367,6 +384,7 @@ if (smallFixture) {
     || (reviewFixture && route.path === '/notes/review')
     || (threadFixture && ['/notes/related', '/notes/threads', '/notes/threads/open'].includes(route.path))
     || (changeFixture && route.path === '/notes/threads/changes')
+    || (mayDoWorklistFixture && ['/notes/may-dos/worklist', '/notes/may-dos/duplicates', '/notes/may-dos/group'].includes(route.path))
     || (continuityFixture && ['/notes/chapters', '/notes/follow-up'].includes(route.path))
     || (cleanupPreviewFixture && route.path.startsWith('/notes/cleanup-preview')))) {
     app[route.method.toLowerCase()](route.path, route.handler);
@@ -398,6 +416,7 @@ app.get('/note', (req, res) => {
 app.post('/note', (req, res) => {
   const note = notes.get(req.body.file);
   if (!note) return res.status(404).json({ error: 'Fixture entry unavailable' });
+  if (mayDoWorklistFixture) note.transcriptionJson = JSON.parse(fs.readFileSync(note.jsonFile, 'utf8'));
   if (typeof req.body.displayTitle === 'string') { if (req.body.displayTitle.trim().length > 160) return res.status(400).json({ error: 'Display title too long' }); note.transcriptionJson.displayTitle = req.body.displayTitle.trim(); }
   if (typeof req.body.starred === 'boolean') note.transcriptionJson.starred = req.body.starred;
   if (req.body.mayDo) {
@@ -416,7 +435,7 @@ wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 
 wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
 const fixtureAudio=path.join(root,'fixture-audio.wav');fs.writeFileSync(fixtureAudio,wav);
 if (momentFixture) {
-  const playable = file => file.endsWith('Fixture 191.json') || ((meaningFixture || threadFixture) && file.endsWith('Fixture 194.json'));
+  const playable = file => file.endsWith('Fixture 191.json') || ((meaningFixture || threadFixture || mayDoWorklistFixture) && file.endsWith('Fixture 194.json'));
   for (const file of [...notes.keys()].filter(playable)) {
     fs.copyFileSync(fixtureAudio, file.slice(0, -5) + '.wav');
   }
