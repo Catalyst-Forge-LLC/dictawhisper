@@ -6,7 +6,7 @@ import path from 'node:path';
 import { ActivityStore } from '../src/lib/activityLib.ts';
 import { saveUploadedAudio, MAX_UPLOAD_BYTES } from '../src/lib/audioLib.ts';
 import { inspectFileReadiness, requestWhenSettled, isSkippedWatchPath } from '../src/lib/fileSettleLib.ts';
-import { createCaptureSession, createImportQueue, microphoneFailure } from '../client/src/lib/captureSession.js';
+import { createCaptureSession, createImportQueue, microphoneFailure, uploadAudioWithReceipt } from '../client/src/lib/captureSession.js';
 import { mergeActivity } from '../client/src/lib/activityState.js';
 
 const turn = () => new Promise(resolve=>setImmediate(resolve));
@@ -46,6 +46,53 @@ test('denied, absent, busy, insecure and unsupported microphones explain the ava
 test('unacknowledged Save keeps draft, and concurrent Save joins rather than submitting twice',async()=>{
   const session=createCaptureSession(hardware());await session.start();session.stop();await turn();let resolve:any,calls=0;
   const saving=session.save(()=>{calls++;return new Promise(r=>resolve=r);});await session.save(()=>{calls++;});assert.equal(calls,1);resolve({ok:true});await saving;assert.equal(session.state.phase,'draft');assert.ok(session.state.draft);assert.match(session.state.error,/acknowledge/);
+});
+test('restoring a stopped draft preserves its elapsed time and never requests the microphone', async () => {
+  const h = hardware();
+  const draft = new Blob(['retained audio'], { type: 'audio/wav' });
+  const session = createCaptureSession(h);
+  assert.equal(session.restoreDraft(draft, 2350), true);
+  assert.equal(session.state.phase, 'draft');
+  assert.equal(session.state.elapsed, 2350);
+  assert.equal(session.state.draft, draft);
+  await session.start();
+  assert.equal(h.stats().requested, 0);
+  session.discard();
+  assert.equal(session.state.draft, null);
+});
+test('Open and Save after an unknown upload use the stored identity without posting audio twice', async () => {
+  const draft = new Blob(['retained audio'], { type: 'audio/wav' });
+  const identity = 'restored-draft-identity';
+  const link = { entryId: 'earlier-entry', momentId: 'earlier-moment', subject: 'Follow up' };
+  const calls: string[] = [];
+  let committed = false;
+  const item = { audioFile: 'saved.wav', uploadId: identity };
+  const request: typeof fetch = async (url, options) => {
+    calls.push(String(url));
+    if (String(url).startsWith('/audio/upload?')) {
+      assert.equal(String(url), '/audio/upload?uploadId=' + identity);
+      return Response.json({ found: committed, item: committed ? item : undefined });
+    }
+    assert.equal(options?.method, 'POST');
+    const form = options.body as FormData;
+    assert.equal(form.get('uploadId'), identity);
+    assert.equal(form.get('followUp'), JSON.stringify(link));
+    assert.equal(await (form.get('file') as Blob).text(), await draft.text());
+    committed = true;
+    return new Response('response lost', { status: 202 });
+  };
+  const beforeReload = createCaptureSession(hardware());
+  beforeReload.restoreDraft(draft, 2350);
+  await beforeReload.save(blob => uploadAudioWithReceipt(blob, identity, link, request));
+  assert.equal(beforeReload.state.draft, draft);
+  beforeReload.destroy();
+
+  const afterReload = createCaptureSession(hardware());
+  afterReload.restoreDraft(draft, 2350);
+  await afterReload.save(blob => uploadAudioWithReceipt(blob, identity, link, request));
+  assert.equal(afterReload.state.phase, 'accepted');
+  assert.equal(afterReload.state.draft, null);
+  assert.deepEqual(calls, ['/audio/upload?uploadId=' + identity, '/audio', '/audio/upload?uploadId=' + identity]);
 });
 test('cancelling an outstanding permission request prevents late recording startup',async()=>{
   let grant:any,stopped=0;const session=createCaptureSession({Recorder:hardware().Recorder,media:{getUserMedia:()=>new Promise(resolve=>grant=resolve)}});const starting=session.start();session.discard();grant({getTracks:()=>[{stop:()=>stopped++}]});await starting;assert.equal(stopped,1);assert.equal(session.state.phase,'idle');assert.equal(session.state.draft,null);

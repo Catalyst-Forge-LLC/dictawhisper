@@ -16,6 +16,11 @@ export function createCaptureSession({ media, Recorder, onChange = () => {}, now
     get state() { return state; },
     get stream() { return stream; },
     tick() { if (state.phase === 'recording') update({ elapsed: now() - openedAt }); },
+    restoreDraft(draft, elapsed = 0) {
+      if (destroyed || state.phase !== 'idle' || !(draft instanceof Blob) || !draft.size) return false;
+      update({ phase: 'draft', draft, elapsed, error: '' });
+      return true;
+    },
     async start() {
       if (destroyed || ['requesting', 'recording', 'stopping', 'uploading'].includes(state.phase) || state.draft) return;
       update({ phase: 'requesting', error: '' });
@@ -49,6 +54,23 @@ export function createCaptureSession({ media, Recorder, onChange = () => {}, now
     },
     destroy() { destroyed = true; intent = 'discard'; if (recorder) { recorder.onstop = null; recorder.ondataavailable = null; if (recorder.state === 'recording') recorder.stop(); } release(); chunks = []; },
   };
+}
+
+/** Resolve a previous unknown upload outcome before sending the recording again. */
+export async function uploadAudioWithReceipt(file, uploadId, link, request = fetch) {
+  const lookup = await request(`/audio/upload?uploadId=${encodeURIComponent(uploadId)}`, { cache: 'no-store' });
+  if (!lookup.ok) throw new Error('Cannot verify whether audio was saved. Reconnect and retry.');
+  const previous = await lookup.json();
+  if (previous.found) return { saved: true, file: previous.item.audioFile, item: previous.item };
+  const name = file.name || `voice-recording_${new Date().toISOString().replace(/[:.]/g, '-')}.webm`;
+  const form = new FormData();
+  form.append('file', file, name);
+  form.append('uploadId', uploadId);
+  if (link) form.append('followUp', JSON.stringify(link));
+  const response = await request('/audio', { method: 'POST', body: form });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `Upload failed (${response.status}).`);
+  return data;
 }
 
 export function validateImport(file, capabilities) {
