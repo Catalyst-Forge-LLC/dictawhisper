@@ -1581,7 +1581,8 @@
       {/if}
       {#if threadSession}
         <JournalThreads bind:this={threadsPanel} hidden={overlay !== 'threads'} {connected} {threadId} {threadsVersion}
-          on:close={closeThreads} on:source={openThreadSource} on:moment={event => openSavedMoment(event.detail, 'thread')} />
+          on:close={closeThreads} on:source={openThreadSource} on:moment={event => openSavedMoment(event.detail, 'thread')}
+          on:settings={() => dispatch('configurecleanup')} />
       {/if}
   </div>
 </section>

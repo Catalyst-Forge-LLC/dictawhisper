@@ -4,6 +4,7 @@
   import { calendarDayLabel, MONTHS } from '../calendar.js';
   import { passagePlayLabel, requestJournalLinks } from '../journalLinks.js';
   import AppIcon from './AppIcon.svelte';
+  import ThreadChanges from './ThreadChanges.svelte';
 
   export let connected = false;
   export let hidden = false;
@@ -16,6 +17,8 @@
   let timelineHeading;
   let nameInput;
   let sourceTrigger;
+  let changesPanel;
+  let changesOpen = false;
   let loading;
   let saving = false;
   let summaries = [];
@@ -65,7 +68,11 @@
         return;
       }
       const detail = await requestJournalLinks(`/notes/threads/open?${new URLSearchParams({ id: selectedId })}`, { signal: operation.signal });
-      if (loading === operation) current = detail.thread;
+      if (loading === operation) {
+        if (current?.id !== detail.thread.id) changesOpen = false;
+        revision = detail.revision;
+        current = detail.thread;
+      }
     } catch (failure) {
       if (!operation.signal.aborted) error = failure.message;
     } finally {
@@ -84,6 +91,7 @@
   }
 
   async function startEditing(action) {
+    changesOpen = false;
     editor = action;
     title = action === 'rename' ? current.title : '';
     error = '';
@@ -134,13 +142,26 @@
     dispatch('source', { source: { file: item.file }, play: false });
   }
 
+  async function toggleChanges() {
+    changesOpen = !changesOpen;
+    await tick();
+    if (changesOpen) changesPanel?.focusPanel();
+  }
+
+  function openChangeSource({ detail: { source, play, trigger } }) {
+    sourceTrigger = trigger;
+    dispatch('source', { source, play });
+  }
+
   function openMoment(event, item, play = false) {
     sourceTrigger = event.currentTarget;
     dispatch('moment', { moment: item.moment, play });
   }
 
   export function focusPanel() {
-    (sourceTrigger?.isConnected && !sourceTrigger.disabled ? sourceTrigger : heading)?.focus({ preventScroll: true });
+    if (sourceTrigger?.isConnected && !sourceTrigger.disabled) sourceTrigger.focus({ preventScroll: true });
+    else if (changesOpen && changesPanel) changesPanel.focusPanel();
+    else heading?.focus({ preventScroll: true });
   }
 
   export function showMomentError(details) {
@@ -193,11 +214,16 @@
           <h3 tabindex="-1" bind:this={timelineHeading}>{current.title}</h3>
           {#if !editor}
             <div class="actions">
+              <button type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon" aria-expanded={changesOpen} aria-controls={changesOpen ? 'thread-changes' : undefined} disabled={Boolean(loading || saving)} on:click={toggleChanges}><AppIcon name="sparkles" size={15}/>What changed?</button>
               <button type="button" class="dw-text-btn dw-with-icon" disabled={!connected || Boolean(loading || saving)} on:click={() => startEditing('rename')}><AppIcon name="rename" size={15}/>Rename</button>
               <button type="button" class="dw-text-btn dw-with-icon" disabled={!connected || Boolean(loading || saving)} on:click={() => startEditing('delete')}><AppIcon name="trash" size={15}/>Delete thread</button>
             </div>
           {/if}
         </div>
+        {#if changesOpen}
+          <ThreadChanges bind:this={changesPanel} thread={current} {revision} {connected} {hidden} formatDate={dateLabel}
+            busy={Boolean(loading || saving)} on:source={openChangeSource} on:settings on:refresh={() => refresh()} />
+        {/if}
         {#if editor === 'delete'}
           <div class="thread-editor" role="group" aria-label="Confirm deletion">
             <p>Delete this thread? Your recordings and saved moments stay in the library.</p>

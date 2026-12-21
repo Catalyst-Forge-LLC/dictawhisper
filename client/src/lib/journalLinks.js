@@ -6,6 +6,7 @@ export async function requestJournalLinks(url, { signal, body } = {}) {
   if (!response.ok || !data) {
     const error = new Error(data?.error || 'Could not reach DictaWhisper. Try again.');
     error.status = response.status;
+    error.code = data?.code;
     throw error;
   }
   return data;

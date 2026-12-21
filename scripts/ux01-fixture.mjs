@@ -25,6 +25,7 @@ import { mayDoSourceHash, mayDoExtractionState } from '../src/lib/mayDoLib.ts';
 import { parseMayDoFilter, parseMayDoStatusSet } from '../src/lib/mayDoLib.ts';
 import { passageRevisionsFor, referenceForPassage } from '../src/lib/passageEvidenceLib.ts';
 import { saveMoment } from '../src/lib/savedMomentLib.ts';
+import { changeJournalThread } from '../src/lib/journalThreadLib.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dictawhisper-ux01-'));
 const answerFixture = process.env.DICTA_FIXTURE_ASK === '1';
@@ -32,8 +33,9 @@ const cleanupPreviewFixture = process.env.DICTA_FIXTURE_CLEANUP_PREVIEW === '1';
 const continuityFixture = process.env.DICTA_FIXTURE_CONTINUITY === '1';
 const personalFixture = process.env.DICTA_FIXTURE_PERSONAL === '1';
 const reviewFixture = process.env.DICTA_FIXTURE_REVIEW === '1';
-const threadFixture = process.env.DICTA_FIXTURE_THREADS === '1';
-const meaningFixture = answerFixture || cleanupPreviewFixture || continuityFixture || reviewFixture || process.env.DICTA_FIXTURE_MEANING === '1';
+const changeFixture = process.env.DICTA_FIXTURE_CHANGES === '1';
+const threadFixture = changeFixture || process.env.DICTA_FIXTURE_THREADS === '1';
+const meaningFixture = answerFixture || cleanupPreviewFixture || continuityFixture || reviewFixture || changeFixture || process.env.DICTA_FIXTURE_MEANING === '1';
 const smallFixture = meaningFixture || personalFixture || threadFixture;
 const momentFixture = meaningFixture || threadFixture || process.env.DICTA_FIXTURE_MOMENTS === '1';
 config.watch.roots=[root]; config.watch.browserDropFolder=path.join(root,'captures');
@@ -52,6 +54,7 @@ if (meaningFixture) {
       ...(cleanupPreviewFixture ? [{ name: 'fixture-current' }, { name: 'qwen4' }] : []),
       ...(continuityFixture ? [{ name: 'fixture-chapters' }] : []),
       ...(reviewFixture ? [{ name: 'fixture-review' }] : []),
+      ...(changeFixture ? [{ name: 'fixture-changes' }] : []),
     ],
   }));
   const vector = input => /prevent flooding|gravel trench/i.test(String(input)) ? [1, 0, 0] : [0, 1, 0];
@@ -60,9 +63,29 @@ if (meaningFixture) {
     res.json({ embeddings: inputs.map(vector) });
   });
   embedApp.post('/api/embeddings', (req, res) => res.json({ embedding: vector(req.body.prompt) }));
-  if (answerFixture || cleanupPreviewFixture || continuityFixture || reviewFixture) {
+  if (answerFixture || cleanupPreviewFixture || continuityFixture || reviewFixture || changeFixture) {
     embedApp.post('/api/chat', (req, res) => {
       const { original, question, sources, groups } = JSON.parse(req.body.messages.find(message => message.role === 'user').content);
+      const system = req.body.messages.find(message => message.role === 'system')?.content;
+      if (changeFixture && Array.isArray(sources) && system?.startsWith('Compare earlier and later statements')) {
+        const transition = (text, before, after) => {
+          const evidence = statement => {
+            const source = sources.find(source => source.quote.includes(statement));
+            return source && { text: statement, sources: [{ id: source.id, quote: statement }] };
+          };
+          const earlier = evidence(before), later = evidence(after);
+          return earlier && later ? [{ text, before: earlier, after: later }] : [];
+        };
+        const content = {
+          decisionChanges: transition('The plan switched from the blue rain diverter to aluminum.',
+            'We decided to use the blue rain diverter.', 'We switched to the aluminum rain diverter.'),
+          questionChanges: transition('The installer question was answered.',
+            'Who can install it before Friday?', 'Leena confirmed she will install it on Thursday.'),
+        };
+        const timer = setTimeout(() => res.json({ message: { content: JSON.stringify(content) }, done: true }), 770);
+        res.once('close', () => clearTimeout(timer));
+        return;
+      }
       if (reviewFixture && Array.isArray(sources) && !question) {
         const claim = (text, phrase) => sources.flatMap(source => source.quote.includes(phrase)
           ? [{ text, sources: [{ id: source.id, quote: phrase }] }] : []).slice(0, 1);
@@ -110,9 +133,10 @@ if (meaningFixture) {
   config.journal.search = 'hybrid';
   config.journal.embedHost = `127.0.0.1:${port}`;
   config.journal.embedModel = 'fixture-embed';
-  if (answerFixture || cleanupPreviewFixture || continuityFixture || reviewFixture) {
+  if (answerFixture || cleanupPreviewFixture || continuityFixture || reviewFixture || changeFixture) {
     config.ollanet.machine = `127.0.0.1:${port}`;
-    config.ollanet.cleanModel = reviewFixture ? 'fixture-review' : continuityFixture ? 'fixture-chapters' : cleanupPreviewFixture ? 'fixture-current' : 'fixture-answer';
+    config.ollanet.cleanModel = changeFixture ? 'fixture-changes' : reviewFixture ? 'fixture-review'
+      : continuityFixture ? 'fixture-chapters' : cleanupPreviewFixture ? 'fixture-current' : 'fixture-answer';
   }
 }
 const activity = new ActivityStore(path.join(root,'.dictawhisper','activity.json')); setActivityStore(activity);
@@ -206,6 +230,12 @@ for (const i of smallFixture ? [191, 194, 197] : Array.from({ length: 200 }, (_,
     json.text = json.segments.map(segment => segment.text).join('\n\n');
     delete json.cleanedTranscription;
     delete json.playbackCues;
+  }
+  if (changeFixture && (i === 191 || i === 194)) {
+    json.segments[1].text = i === 191
+      ? 'We decided to use the blue rain diverter. Who can install it before Friday?'
+      : 'We switched to the aluminum rain diverter. Leena confirmed she will install it on Thursday.';
+    json.text = json.segments.map(segment => segment.text).join('\n\n');
   }
   if (i === 193 && process.env.DICTA_FIXTURE_PARAGRAPHS === '1') {
     const sentences = Array.from({length:26}, (_,n) => `Planning step ${n+1} is to review the kitchen measurements before ordering materials.`);
@@ -333,9 +363,10 @@ app.get('/notes/tags', (_req, res) => res.json({ tags: index.tags({ includeSingl
 if (smallFixture) {
   for (const route of apiRoutes.filter(route => ['/notes/stats', '/notes/search', '/tools/index/passages'].includes(route.path)
     || (personalFixture && route.path === '/settings/my-words')
-    || ((answerFixture || reviewFixture) && route.path === '/notes/ask')
+    || ((answerFixture || reviewFixture || changeFixture) && route.path === '/notes/ask')
     || (reviewFixture && route.path === '/notes/review')
     || (threadFixture && ['/notes/related', '/notes/threads', '/notes/threads/open'].includes(route.path))
+    || (changeFixture && route.path === '/notes/threads/changes')
     || (continuityFixture && ['/notes/chapters', '/notes/follow-up'].includes(route.path))
     || (cleanupPreviewFixture && route.path.startsWith('/notes/cleanup-preview')))) {
     app[route.method.toLowerCase()](route.path, route.handler);
@@ -392,8 +423,20 @@ if (momentFixture) {
   if (reviewFixture || threadFixture) {
     const [file, note] = [...notes].find(([file]) => file.endsWith('Fixture 191.json'));
     const reference = referenceForPassage(file, note.transcriptionJson, 'original', 1);
-    saveMoment({ file, passage: reference, label: threadFixture ? 'Bracket detail' : 'Diverter decision' });
+    const moment = saveMoment({ file, passage: reference, label: changeFixture ? 'Original plan' : threadFixture ? 'Bracket detail' : 'Diverter decision' });
     note.transcriptionJson = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (changeFixture) {
+      const { revision, thread } = changeJournalThread({ action: 'create', revision: 'empty', title: 'Garage project',
+        item: { entryId: moment.entryId, momentId: moment.id } });
+      const later = [...notes.keys()].find(file => file.endsWith('Fixture 194.json'));
+      const updated = changeJournalThread({ action: 'add', revision, threadId: thread.id, item: { file: later } });
+      changeJournalThread({ action: 'add', revision: updated.revision, threadId: thread.id,
+        item: { file: path.join(root, '_unfiled', '_unfiled.json') } });
+      app.post('/__fixture/changes-offline', (_req, res) => {
+        config.ollanet.cleanModel = '';
+        res.json({ ok: true });
+      });
+    }
   }
   if (reviewFixture) {
     app.post('/__fixture/review-offline', (_req, res) => {
