@@ -69,7 +69,7 @@ export async function resolveOllanetMachine(machine: string): Promise<HostTarget
   return target;
 }
 
-function openAIApiKey(host: HostTarget): string | undefined {
+export function openAIApiKey(host: HostTarget): string | undefined {
   return host.apiKey?.trim()
     || (host.apiKeyEnv && process.env[host.apiKeyEnv]?.trim())
     || process.env.OLLANET_OPENAI_API_KEY?.trim();

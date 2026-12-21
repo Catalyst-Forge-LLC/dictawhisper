@@ -57,6 +57,8 @@ export type EntryPageOptions = {
   mode?: SearchMode; sort?: SearchSort; limit?: number; cursor?: string;
   unreadable?: boolean; starred?: boolean; folder?: IndexFolder; attention?: boolean;
   mayDos?: MayDoFilter; queryEmbedding?: number[] | null; synonyms?: string[];
+  /** Internal restriction to recordings already captured in an answer scope. */
+  entryFiles?: string[];
   /** null disables legacy note vectors when the requested passage space is unavailable. */
   passageEmbeddingSpace?: PassageEmbeddingSpace | null;
 };
@@ -774,6 +776,13 @@ export class JournalIndex {
       .map((row) => row.json_file);
   }
 
+  passageEntry(file: string) {
+    return this.db.prepare(`
+      SELECT n.entry_id AS entryId, n.display_title AS title, n.basename, n.mtime_ms AS mtime
+      FROM notes n WHERE n.json_file = ? AND ${PASSAGE_ELIGIBLE}
+    `).get(file) as { entryId: string; title: string; basename: string; mtime: number } | undefined;
+  }
+
   savedMomentRows(limit: number, after?: { createdAt: string; id: string; entryId: string }) {
     const afterFilter = after ? 'WHERE (createdAt, id, entryId) < (?, ?, ?)' : '';
     const params = after ? [after.createdAt, after.id, after.entryId, limit] : [limit];
@@ -888,6 +897,7 @@ export class JournalIndex {
       unreadable: Boolean(options.unreadable), starred: Boolean(options.starred), folder: options.folder,
       attention: Boolean(options.attention),
       mayDos: Array.isArray(options.mayDos) ? [...new Set(options.mayDos)].sort() : options.mayDos,
+      entryFiles: options.entryFiles && [...new Set(options.entryFiles)].sort(),
     };
     const requestedMode = !query || isFilenameQuery(query) ? 'lex' : options.mode || 'lex';
     const sort = options.sort || (query ? 'relevance' : 'recent');
@@ -992,6 +1002,7 @@ export class JournalIndex {
       folder?: IndexFolder;
       attention?: boolean;
       mayDos?: MayDoFilter;
+      entryFiles?: string[];
       limit: number;
       synonyms?: string[];
     },
@@ -1137,12 +1148,17 @@ export class JournalIndex {
     folder?: IndexFolder;
     attention?: boolean;
     mayDos?: MayDoFilter;
+    entryFiles?: string[];
   }): {
     extra: string;
     params: Array<string | number>;
   } {
     const extra: string[] = [];
     const params: Array<string | number> = [];
+    if (options.entryFiles) {
+      extra.push("AND n.json_file IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(options.entryFiles));
+    }
     if (options.since) {
       extra.push('AND n.day >= ?');
       params.push(options.since);

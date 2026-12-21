@@ -25,6 +25,7 @@
   export let landCue = null;
   export let passageRequest = null;
   export let saveMoment = null;
+  export let askEnabled = false;
 
   const dispatch = createEventDispatcher();
   let tagDraft = '';
@@ -112,6 +113,15 @@
     selectingPassages = true;
     selectedPassages = checked ? [...new Set([...selectedPassages, index])] : selectedPassages.filter(value => value !== index);
     selectionFallback = ''; copyError = ''; copiedSegment = '';
+  }
+
+  const selectedAskLimit = 12;
+  function askSelected(event) {
+    const transcriptRevision = transcription.passageContext?.[activeSource];
+    if (!transcriptRevision || !selectedPassages.length || selectedPassages.length > selectedAskLimit) return;
+    const selectors = [...selectedPassages].sort((a, b) => a - b)
+      .map(cueIndex => ({ source: activeSource, cueIndex, transcriptRevision }));
+    dispatch('ask', { trigger: event.currentTarget, selectors });
   }
   async function beginPassageSelection() {
     selectingPassages = true; moreOpen = false; await tick();
@@ -619,6 +629,9 @@
         {#if detailTab === 'transcript'}<div class="dw-segmented" role="group" aria-label="Transcript view"><button disabled={!cleaned && (busy || cleanupRunning || !transcription.transcriptionJson?.text?.trim())} aria-pressed={!original} class:is-on={!original} title={cleaned ? 'Read with punctuation and filler-only pauses removed' : 'Create punctuated paragraphs from this transcript; no retranscription needed'} on:click={() => cleaned ? dispatch('raw', { jsonFile: transcription.jsonFile, show: false }) : createReadable()}>{cleaned ? 'Readable' : cleanupRunning ? 'Creating readable…' : 'Create readable'}</button><button aria-pressed={original} class:is-on={original} on:click={() => dispatch('raw', { jsonFile: transcription.jsonFile, show: true })}>Original</button></div>{/if}
         <button class="dw-text-btn dw-with-icon" aria-label="Copy full transcript" disabled={!fullText} on:click={copyFull}><AppIcon name="copy" size={16}/>Copy transcript</button>
         <button bind:this={findButton} class="dw-text-btn dw-with-icon" on:click={openFind}><AppIcon name="search" size={16}/>Find in entry</button>
+        {#if askEnabled && fullText}
+          <button class="dw-text-btn dw-with-icon" data-recording-ask on:click={event => dispatch('ask', { trigger: event.currentTarget })}><AppIcon name="sparkles" size={16}/>Ask this recording</button>
+        {/if}
         <details bind:open={moreOpen} on:toggle={fitMore} class="more"><summary class="dw-with-icon" bind:this={moreButton}><AppIcon name="more"/>More</summary><div class="more-menu" bind:this={morePanel} aria-label="Entry actions">
           <div class="menu-group">
             {#if detailTab === 'transcript'}<button class="menu-action" disabled={!passages.length} on:click={beginPassageSelection}><AppIcon name="select"/><span>Select passages</span></button>{/if}
@@ -651,6 +664,10 @@
       {#if detailTab === 'transcript' && selectingPassages}<div class="passage-selection-bar" role="group" aria-label="Selected passages">
         <span role="status">{selectedPassages.length} selected</span>
         <button class="dw-btn-secondary dw-btn-compact" disabled={!selectedText || copyingSelection} on:click={copySelectedPassages}>{copyingSelection ? 'Copying…' : 'Copy selected'}</button>
+        {#if askEnabled && transcription.passageContext?.[activeSource]}
+          <button class="dw-text-btn dw-with-icon" disabled={!selectedText || selectedPassages.length > selectedAskLimit} on:click={askSelected}><AppIcon name="sparkles" size={16}/>Ask selected {selectedPassages.length === 1 ? 'passage' : 'passages'}</button>
+          {#if selectedPassages.length > selectedAskLimit}<span class="dw-muted">Select up to {selectedAskLimit} passages to ask about.</span>{/if}
+        {/if}
         {#if saveMoment && selectedPassages.length === 1}<button class="dw-text-btn dw-with-icon" disabled={busy || momentSaving} on:click={() => savePassage(selectedPassages[0])}><AppIcon name="bookmark" size={16}/>Save selected moment</button>{/if}
         <button class="dw-text-btn" disabled={selectedPassages.length === passages.length} on:click={() => { selectedPassages = passages.map((_, index) => index); selectionFallback = ''; copyError = ''; }}>Select all</button>
         <button class="dw-text-btn" on:click={clearPassageSelection}>Clear selection</button>

@@ -36,7 +36,7 @@ function splitPairAt(text: string, i: number): boolean {
  * Each vector represents the exact contiguous reader excerpt it names.
  * Long cues use overlapping windows, with no prefix cap on the note.
  */
-function* cueWindows(text: string): Generator<{ from: number; to: number; text: string }> {
+export function* passageWindows(text: string): Generator<{ from: number; to: number; text: string }> {
   let offset = 0;
   while (offset < text.length) {
     let end = Math.min(text.length, offset + MAX_PASSAGE_QUOTE);
@@ -110,7 +110,7 @@ function chunksForCues(cues: PlaybackCue[], source: PassageSource, indexes?: Set
   const transcriptRevision = sourceRevision(cues, source);
   return cues.flatMap((cue, cueIndex) => {
     if (indexes && !indexes.has(cueIndex)) return [];
-    return [...cueWindows(typeof cue?.text === 'string' ? cue.text : '')].map(({ text, from, to }) => ({
+    return [...passageWindows(typeof cue?.text === 'string' ? cue.text : '')].map(({ text, from, to }) => ({
       text,
       locator: { source, cueIndex, from, to, transcriptRevision, quoteFingerprint: digest(text) },
     }));

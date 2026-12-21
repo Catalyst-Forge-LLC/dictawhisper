@@ -394,15 +394,16 @@ export async function searchJournalIndex(options: EntryPageOptions): Promise<Ind
   return requireJournal().search(resolved);
 }
 
-export async function searchJournalPage(options: EntryPageOptions): Promise<EntryPage & { passageCoverage: PassageCoverage | null }> {
+export async function searchJournalPage(options: EntryPageOptions, signal?: AbortSignal): Promise<EntryPage & { passageCoverage: PassageCoverage | null }> {
   const index = requireJournal();
-  const resolved = await resolvePageSearch(options);
+  const resolved = await resolvePageSearch(options, signal);
   const query = String(resolved.query || '').trim();
   const needsCoverage = !options.cursor && Boolean(query) && !isFilenameQuery(query);
   return { ...index.searchPage(resolved), passageCoverage: needsCoverage ? coverage(index) : null };
 }
 
-async function resolvePageSearch(options: EntryPageOptions): Promise<EntryPageOptions> {
+async function resolvePageSearch(options: EntryPageOptions, signal?: AbortSignal): Promise<EntryPageOptions> {
+  signal?.throwIfAborted();
   const query = String(options.query || '').trim();
   const requested = isFilenameQuery(query) ? 'lex' : options.mode || config.journal.search;
   const resolved = { ...options, mode: requested, queryEmbedding: null, passageEmbeddingSpace: null,
@@ -410,11 +411,11 @@ async function resolvePageSearch(options: EntryPageOptions): Promise<EntryPageOp
   // Continuation reads a stable snapshot; it must never make another model call.
   if (options.cursor || requested === 'lex' || !query) return resolved;
   const index = requireJournal();
-  const compatible = await queryPassages(index, query);
+  const compatible = await queryPassages(index, query, signal);
   return compatible ? { ...resolved, ...compatible } : resolved;
 }
 
-async function queryPassages(index: JournalIndex, query: string): Promise<{
+async function queryPassages(index: JournalIndex, query: string, signal?: AbortSignal): Promise<{
   queryEmbedding: number[];
   passageEmbeddingSpace: PassageEmbeddingSpace;
 } | null> {
@@ -433,6 +434,7 @@ async function queryPassages(index: JournalIndex, query: string): Promise<{
   state.interactive += 1;
   try {
     const { client, reason } = await getEmbedResolution(approvedSettings(settings, approved));
+    signal?.throwIfAborted();
     if (!stillConfigured()) return null;
     if (!client) {
       recordQueryFailure(state, key, reason);
@@ -446,7 +448,8 @@ async function queryPassages(index: JournalIndex, query: string): Promise<{
       recordQueryFailure(state, key, 'The embedding model changed. Resume to rebuild the passage index.');
       return null;
     }
-    const queryEmbedding = await client.embed(query);
+    const queryEmbedding = await client.embed(query, signal);
+    signal?.throwIfAborted();
     if (!stillConfigured()) return null;
     if (queryEmbedding.length !== space.dimension) {
       state.probeDimensions = true;
@@ -456,6 +459,7 @@ async function queryPassages(index: JournalIndex, query: string): Promise<{
     state.failure = undefined;
     return { queryEmbedding, passageEmbeddingSpace: space };
   } catch {
+    signal?.throwIfAborted();
     if (stillConfigured()) recordQueryFailure(state, key, 'The embedding model is unavailable. Try again or check Settings.');
     return null;
   } finally {

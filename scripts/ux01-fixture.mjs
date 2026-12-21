@@ -26,7 +26,8 @@ import { parseMayDoFilter, parseMayDoStatusSet } from '../src/lib/mayDoLib.ts';
 import { passageRevisionsFor } from '../src/lib/passageEvidenceLib.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dictawhisper-ux01-'));
-const meaningFixture = process.env.DICTA_FIXTURE_MEANING === '1';
+const answerFixture = process.env.DICTA_FIXTURE_ASK === '1';
+const meaningFixture = answerFixture || process.env.DICTA_FIXTURE_MEANING === '1';
 const momentFixture = meaningFixture || process.env.DICTA_FIXTURE_MOMENTS === '1';
 config.watch.roots=[root]; config.watch.browserDropFolder=path.join(root,'captures');
 config.journal.search='lex';config.journal.index=path.join(root,'journal.sqlite');config.http.tailscale=false;config.http.port=17778;
@@ -37,19 +38,40 @@ if (meaningFixture) {
   if (!process.env.OLLANET_CONFIG) throw new Error('Set OLLANET_CONFIG to an isolated fixture config with network discovery disabled.');
   const embedApp = express();
   embedApp.use(express.json());
-  embedApp.get('/api/tags', (_req, res) => res.json({ models: [{ name: 'fixture-embed' }] }));
+  embedApp.get('/api/tags', (_req, res) => res.json({
+    models: [{ name: 'fixture-embed' }, ...(answerFixture ? [{ name: 'fixture-answer' }] : [])],
+  }));
   const vector = input => /prevent flooding|gravel trench/i.test(String(input)) ? [1, 0, 0] : [0, 1, 0];
   embedApp.post('/api/embed', (req, res) => {
     const inputs = Array.isArray(req.body.input) ? req.body.input : [req.body.input];
     res.json({ embeddings: inputs.map(vector) });
   });
   embedApp.post('/api/embeddings', (req, res) => res.json({ embedding: vector(req.body.prompt) }));
+  if (answerFixture) {
+    embedApp.post('/api/chat', (req, res) => {
+      const { question, sources } = JSON.parse(req.body.messages.find(message => message.role === 'user').content);
+      const garden = sources.find(source => /gravel trench/.test(source.quote));
+      const content = /flood|rainwater|drain/i.test(question) && garden
+        ? { status: 'answered', claims: [{
+          text: 'The recording suggests installing a gravel trench to carry rainwater downhill.',
+          sources: [{ id: garden.id, quote: 'Install a gravel trench to carry it downhill.' }],
+        }] }
+        : { status: 'insufficient', claims: [] };
+      const timer = setTimeout(() => res.json({ message: { content: JSON.stringify(content) }, done: true }),
+        /please wait/i.test(question) ? 8000 : 160);
+      res.once('close', () => clearTimeout(timer));
+    });
+  }
   embeddingServer = createServer(embedApp);
   await new Promise(resolve => embeddingServer.listen(0, '127.0.0.1', resolve));
   const port = embeddingServer.address().port;
   config.journal.search = 'hybrid';
   config.journal.embedHost = `127.0.0.1:${port}`;
   config.journal.embedModel = 'fixture-embed';
+  if (answerFixture) {
+    config.ollanet.machine = `127.0.0.1:${port}`;
+    config.ollanet.cleanModel = 'fixture-answer';
+  }
 }
 const activity = new ActivityStore(path.join(root,'.dictawhisper','activity.json')); setActivityStore(activity);
 const notes = new Map();
@@ -230,7 +252,8 @@ app.get('/notes/index', (req, res) => res.json({ notes: index.list({ all: req.qu
 app.get('/notes/years', (_req, res) => res.json({ years: index.years() }));
 app.get('/notes/tags', (_req, res) => res.json({ tags: index.tags({ includeSingletons: true }) }));
 if (meaningFixture) {
-  for (const route of apiRoutes.filter(route => ['/notes/stats', '/notes/search', '/tools/index/passages'].includes(route.path))) {
+  for (const route of apiRoutes.filter(route => ['/notes/stats', '/notes/search', '/tools/index/passages'].includes(route.path)
+    || (answerFixture && route.path === '/notes/ask'))) {
     app[route.method.toLowerCase()](route.path, route.handler);
   }
 }

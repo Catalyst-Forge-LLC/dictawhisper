@@ -17,7 +17,7 @@ import {
   searchJournalPage,
   setPassageIndexEnabled,
 } from './lib/journalService.ts';
-import { EntryCursorError, type SearchMode, type SearchSort } from './lib/journalIndexLib.ts';
+import { EntryCursorError, type EntryPageOptions } from './lib/journalIndexLib.ts';
 import { activity } from './lib/activityLib.ts';
 import { inspectFileReadiness } from './lib/fileSettleLib.ts';
 import { getWhisperWorkerStatus } from './lib/whisperLib.ts';
@@ -34,7 +34,7 @@ import { resolveHeldFile, requestAudioProcessing, type HoldingAction } from './l
 import { getProbeJob, startProbeJob, markReviewedAudio } from './lib/audioProbeLib.ts';
 
 import { extractMayDos, getMayDoBackfill, startMayDoBackfill, stopMayDoBackfill, resumeMayDoBackfill, mayDoCapabilities } from './lib/mayDoService.ts';
-import { isMayDoStatus, parseMayDoFilter, parseMayDoStatusSet } from './lib/mayDoLib.ts';
+import { isMayDoStatus } from './lib/mayDoLib.ts';
 import { BundleError, listTrash, moveToTrash, previewRestore, restoreTrash, purgeTrash, recoverTrash } from './lib/entryBundleLib.ts';
 import { organizationPreview, organizeEntry } from './lib/entryOrganizationLib.ts';
 import { backfillEntryIds } from './lib/entryIdentityLib.ts';
@@ -43,21 +43,13 @@ import { createTranscriptionSettingsRoutes } from './settingsRoutes.ts';
 import { ensureEmbeddings, rebuildJournalIndex } from './lib/journalService.ts';
 import { audioRevisionFor, passageRevisionsFor } from './lib/passageEvidenceLib.ts';
 import { listMoments, openMoment, removeMoment, saveMoment, SavedMomentError } from './lib/savedMomentLib.ts';
+import { noteSearchOptions, queryFlag } from './lib/noteSearchParams.ts';
+import { createJournalAnswerRoutes } from './journalAnswerRoutes.ts';
 
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_UPLOAD_BYTES },
 });
-
-function queryList(value: unknown): string[] {
-  if (Array.isArray(value)) return value.flatMap((item) => queryList(item));
-  if (typeof value === 'string' && value.trim()) return [value.trim()];
-  return [];
-}
-
-function queryFlag(value: unknown): boolean {
-  return value === '1' || value === 'true' || value === true;
-}
 
 function momentHandler(run: (req: express.Request) => unknown) {
   return (req: express.Request, res: express.Response) => {
@@ -88,6 +80,7 @@ export const apiRoutes = [
   ...createTranscriptionSettingsRoutes(),
   ...audioRescueRoutes,
   ...createTranscriptionBatchRoutes(),
+  ...createJournalAnswerRoutes(),
   { path: '/notes/moments', method: 'GET', handler: momentHandler((req) => listMoments(req.query)) },
   { path: '/notes/moments/open', method: 'GET', handler: momentHandler((req) => ({ moment: openMoment(req.query) })) },
   { path: '/notes/moments', method: 'POST', handler: momentHandler((req) => ({ moment: saveMoment(req.body) })) },
@@ -303,38 +296,13 @@ export const apiRoutes = [
     method: 'GET',
     handler: async (req: express.Request, res: express.Response) => {
       try {
-        const query = typeof req.query.q === 'string' ? req.query.q : '';
-        const tags = queryList(req.query.tag);
-        const since = typeof req.query.since === 'string' ? req.query.since.trim() : '';
-        const until = typeof req.query.until === 'string' ? req.query.until.trim() : '';
-        const modeRaw = typeof req.query.mode === 'string' ? req.query.mode.trim() : '';
-        const mode = modeRaw === 'lex' || modeRaw === 'semantic' || modeRaw === 'hybrid' ? (modeRaw as SearchMode) : undefined;
-        const sortRaw = typeof req.query.sort === 'string' ? req.query.sort.trim() : '';
-        const sort = sortRaw === 'recent' || sortRaw === 'oldest' || sortRaw === 'relevance' ? (sortRaw as SearchSort) : undefined;
-        const year = typeof req.query.year === 'string' ? req.query.year.trim() : '';
-        const month = typeof req.query.month === 'string' ? req.query.month.trim() : '';
-        const limit = Number(req.query.limit);
-        const folder = ['active', 'unfiled', 'holding'].includes(String(req.query.folder)) ? req.query.folder as 'active' | 'unfiled' | 'holding' : undefined;
-        let statuses;
-        try { statuses = parseMayDoStatusSet(req.query.mayDoStatus); }
+        let options: EntryPageOptions;
+        try { options = noteSearchOptions(req.query); }
         catch (error) { res.status(400).json({ error: error instanceof Error ? error.message : String(error) }); return; }
         const paged = req.query.page === '1';
         const result = await (paged ? searchJournalPage : searchJournalIndex)({
+          ...options,
           cursor: paged && typeof req.query.cursor === 'string' ? req.query.cursor : undefined,
-          folder,
-          attention: queryFlag(req.query.attention),
-          mayDos: statuses || parseMayDoFilter(req.query.mayDos),
-          query,
-          tags,
-          since: since || undefined,
-          until: until || undefined,
-          year: year || undefined,
-          month: month || undefined,
-          mode,
-          sort,
-          limit: Number.isFinite(limit) ? limit : undefined,
-          unreadable: queryFlag(req.query.unreadable),
-          starred: queryFlag(req.query.starred),
         });
         res.json(paged ? result : { hits: result, count: (result as unknown[]).length });
       } catch (error) {

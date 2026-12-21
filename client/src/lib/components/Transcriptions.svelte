@@ -17,6 +17,7 @@
   import EntryListPane from './EntryListPane.svelte';
   import PendingEntry from './PendingEntry.svelte';
   import EntryReader from './EntryReader.svelte';
+  import JournalAsk from './JournalAsk.svelte';
   import SavedMoments from './SavedMoments.svelte';
   import { entryPresentation } from '../entryPresentation.js';
   import { passageSearchNotice } from '../passageSearchPresentation.js';
@@ -100,6 +101,10 @@
   let selectedPassage = null;
   let passageRequest = null;
   let selectedMoment = null;
+  let askSession = null;
+  let askPanel;
+  let askVisible = false;
+  let askSequence = 0;
   let savedMoments;
   let momentsOpen = false;
   let moments = [];
@@ -385,7 +390,7 @@
   }
 
   function saveReader(pause = false) {
-    if (!selectedFile || restoringReader) return;
+    if (!selectedFile || restoringReader || askVisible) return;
     const mountedFile = detailScroll?.querySelector('[data-entry-key]')?.dataset.entryKey;
     const audio = mountedFile === selectedFile ? detailScroll?.querySelector('audio') : null;
     const current = { ...readerState, scroll: mountedFile === selectedFile ? detailScroll.scrollTop : readerState.scroll,
@@ -628,6 +633,8 @@
   $: statusLine = viewLabel + (calendarDay ? ' · ' + calendarDayLabel(calendarDay) : filterYear ? ' · ' + filterYear + (filterMonth ? ' · ' + MONTHS[Number(filterMonth) - 1] : '') : '') + ' · ' +
     (requestBusy || browseBusy || !indexReady ? 'Updating entries…' : committedKey !== searchKey ? 'Could not update entries · previous results shown' : entryPage ? (entryPage.countKind === 'ranked' ? visibleItems.length + ' shown from ' + entryPage.total + ' ranked results · maximum ' + entryPage.candidateLimit : visibleItems.length + ' of ' + entryPage.total + ' entries') : 'Loading entries…');
 
+  $: canAskResults = Boolean(connected && searching && !requestBusy && !browseBusy && committedKey === searchKey && visibleItems.length && pageParams);
+
   $: selectedActivity = activityItems.find(item=>item.jsonFile===selectedFile) || (pendingItem?.jsonFile===selectedFile ? pendingItem : null);
   $: if(indexReady && entryIntent && entryIntent.intentId!==handledIntent){handledIntent=entryIntent.intentId;void openEntry(entryIntent.jsonFile,{focus:true});}
   $: if(indexReady && selectedActivity?.hasTranscript && selectedNote?.transcriptionJson?._pending && !reconcilingPending && reconciledVersion!==selectedActivity.id+':'+selectedActivity.updatedAt) reconcilePending(selectedActivity);
@@ -635,6 +642,103 @@
 
   function setDates(date) {
     filterYear = date.year; filterMonth = date.month; since = date.since; until = date.until;
+  }
+
+  async function showAsk() {
+    saveReader(true);
+    saveListAnchor();
+    detailScroll?.querySelector('audio')?.pause();
+    askVisible = true;
+    await tick();
+    askPanel?.focusPanel();
+  }
+
+  function askResults(event) {
+    if (!canAskResults) return;
+    const params = new URLSearchParams(pageParams);
+    params.delete('cursor');
+    // If the search fell back to words, preserve the scope visible to the user.
+    if (entryPage?.mode) params.set('mode', entryPage.mode);
+    const search = params.toString();
+    if (askSession?.scope.kind === 'results' && askSession.scope.search === search) {
+      void showAsk();
+      return;
+    }
+    const tags = params.getAll('tag');
+    const dateScoped = Boolean(params.get('since') || params.get('until') || params.get('year'));
+    const dateScope = calendarDay ? calendarDayLabel(calendarDay) : filterYear
+      ? [filterMonth && MONTHS[Number(filterMonth) - 1], filterYear].filter(Boolean).join(' ')
+      : [since && `From ${since}`, until && `Through ${until}`].filter(Boolean).join(' · ');
+    const scopeDetails = [
+      `Results for “${params.get('q')}”`,
+      viewLabel, dateScope, tags.length ? `Tags ${tags.join(', ')}` : '',
+      params.has('starred') && libraryView !== 'starred' && 'Starred',
+      params.has('unreadable') && 'Unreadable entries',
+      params.has('folder') && params.get('folder') !== 'active' && (params.get('folder') === 'holding' ? 'Holding' : 'Unfiled'),
+      params.has('mayDos') && libraryView !== 'maydos' && 'Has MayDos',
+      ...params.getAll('mayDoStatus').map(status => `MayDos ${status}`),
+    ].filter(Boolean).join(' · ');
+    askSession = {
+      id: ++askSequence, title: 'Ask these results', scope: { kind: 'results', search },
+      scopeDetails, key: committedKey, dateScoped, trigger: event.currentTarget, originFile: selectedFile,
+    };
+    void showAsk();
+  }
+
+  function askRecording(event) {
+    if (!selectedFile || !selectedNote || !connected) return;
+    const { selectors, trigger } = event.detail;
+    if (askSession?.scope.kind === 'recording' && askSession.scope.file === selectedFile
+      && JSON.stringify(askSession.scope.passages) === JSON.stringify(selectors)) {
+      void showAsk();
+      return;
+    }
+    const entry = entryPresentation(selectedNote);
+    const kindLabel = selectors ? `${selectors.length} selected ${selectors.length === 1 ? 'passage' : 'passages'}` : '';
+    askSession = {
+      id: ++askSequence, title: selectors ? 'Ask selected passages' : 'Ask this recording',
+      scope: { kind: 'recording', file: selectedFile, passages: selectors },
+      scopeDetails: [entry.title, entry.dateLabel, kindLabel].filter(Boolean).join(' · '),
+      trigger, originFile: selectedFile,
+    };
+    void showAsk();
+  }
+
+  async function closeAsk() {
+    const sessionToClose = askSession;
+    if (!sessionToClose) return;
+    const returnToList = sessionToClose.scope.kind === 'results' && selectedFile && selectedFile !== sessionToClose.originFile;
+    const closeReader = returnToList ? closeDetail() : null;
+    askSession = null;
+    askVisible = false;
+    await closeReader;
+    await tick();
+    const target = sessionToClose.trigger?.getClientRects().length ? sessionToClose.trigger
+      : sessionToClose.scope.kind === 'recording' && selectedFile ? detailHeading : searchInput;
+    target?.focus({ preventScroll: true });
+  }
+
+  async function openAskSource({ detail: { source, play } }) {
+    await openEntry({ file: source.file, reference: source.reference, play }, { focus: true });
+  }
+
+  async function reviewAskTranscript() {
+    const file = askSession?.scope.file;
+    await closeAsk();
+    if (!file || selectedFile !== file) return;
+    try {
+      await hydrateNote(file);
+    } catch (error) {
+      if (selectedFile === file) detailError = error.message || String(error);
+    }
+    if (selectedFile === file) detailHeading?.focus({ preventScroll: true });
+  }
+
+  async function widenAnswerSearch() {
+    if (!askSession?.dateScoped || askSession.key !== searchKey) return;
+    await closeAsk();
+    setDates(chooseCalendarDate(''));
+    searchInput?.focus({ preventScroll: true });
   }
   function jumpDate(date) {
     setDates(date); if (window.innerWidth < 1200) navigationOpen = false;
@@ -687,12 +791,18 @@
     focus = !keepFocus && (focus || Boolean(intent.keyboard) || Boolean(compactMedia?.matches));
     if (!jsonFile) return;
     if (selectedFile === jsonFile && !detailError && !jump && !intent.moment) {
+      if (askVisible) {
+        askVisible = false;
+        await tick();
+        detailHeading?.focus({ preventScroll: true });
+      }
       if (intent.tab) onReaderTab({ detail: { tab: intent.tab } });
       return;
     }
     if (kind !== 'none') navigationRequest += 1;
     const anchor = saveListAnchor(jsonFile);
     saveReader(true);
+    askVisible = false;
     if (kind !== 'none') writeInboxUrl();
     const request = ++detailRequest;
     selectedFile = jsonFile;
@@ -984,6 +1094,7 @@
   async function onPopState() {
     const navigation = ++navigationRequest;
     saveListAnchor(); saveReader(true);
+    askVisible = false;
     clearTimeout(searchTimer);
     historyReplay = true;
     const previousFile = selectedFile;
@@ -1127,8 +1238,8 @@
 
     </div>
   </LibraryRail>
-  <div class="entry-workspace" class:with-detail={selectedFile}>
-    <EntryListPane loading={requestBusy || moreBusy} hiddenOnMobile={Boolean(selectedFile)} bind:scrollElement={entryScroll} on:scroll={() => saveListAnchor()}>
+  <div class="entry-workspace" class:with-detail={selectedFile || askVisible}>
+    <EntryListPane loading={requestBusy || moreBusy} hiddenOnMobile={Boolean(selectedFile || askVisible)} bind:scrollElement={entryScroll} on:scroll={() => saveListAnchor()}>
     <div slot="search" class="dw-card search-card">
       <div class="search">
         <span class="search-symbol"><AppIcon name="search" size={18}/></span>
@@ -1140,6 +1251,8 @@
         <button class="dw-chip" class:is-active={scope.mayDos === 'any' || activeStatuses.length > 0} aria-pressed={scope.mayDos === 'any' || activeStatuses.length > 0} disabled={libraryView === 'maydos'} title={libraryView === 'maydos' ? 'MayDos view includes entries with actions' : 'Filter entries with any saved MayDos'} on:click={() => { mayDoFilter = mayDoFilter ? '' : 'any'; mayDoStatuses = []; }}><AppIcon name="maydos" size={14}/>MayDos</button>
         <button class="dw-chip" class:is-active={scope.starred} aria-pressed={scope.starred} disabled={libraryView === 'starred'} title={libraryView === 'starred' ? 'Starred view includes starred entries' : 'Filter starred entries'} on:click={() => (starredOnly = !starredOnly)}><AppIcon name="star" size={14}/>Starred</button>
         <button class="dw-btn-secondary dw-btn-compact" class:filters-active={Boolean(optionalFilters)} aria-expanded={filtersOpen} bind:this={filterButton} aria-controls="note-filters" on:click={() => (filtersOpen = !filtersOpen)}><AppIcon name="filter" size={16}/>Filters</button>
+        {#if canAskResults}<button class="dw-btn-secondary dw-btn-compact dw-with-icon" on:click={askResults}><AppIcon name="sparkles" size={16}/>Ask these results</button>{/if}
+        {#if askSession && !askVisible && !selectedFile}<button class="dw-text-btn dw-with-icon" on:click={showAsk}><AppIcon name="sparkles" size={16}/>Back to answer</button>{/if}
         <label class="sort-label">Sort
           <select class="dw-input dw-select" value={effectiveSort(searchKey)} on:change={event => setSort(event.target.value)}>
             <option value="recent">Newest first</option><option value="oldest">Oldest first</option>
@@ -1250,7 +1363,7 @@
     </div>
     </EntryListPane>
       {#if selectedFile}
-        <EntryReader title={entryPresentation(selectedNote || { jsonFile: selectedFile }).title} dateLabel={entryPresentation(selectedNote || { jsonFile: selectedFile }).dateLabel} starred={Boolean(selectedNote?.transcriptionJson?.starred)} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} previousDisabled={requestBusy || committedKey !== searchKey || !adjacentEntry(visibleItems, selectedFile, -1)} nextDisabled={requestBusy || committedKey !== searchKey || (!adjacentEntry(visibleItems, selectedFile, 1) && (!entryPage?.hasMore || cursorExpired || !visibleItems.some(note => note.jsonFile === selectedFile)))} bind:heading={detailHeading} bind:scrollElement={detailScroll} on:scroll={() => saveReader()} on:previous={() => stepEntry(-1)} on:next={() => stepEntry(1)} on:close={closeDetail} on:star={() => starNote(selectedFile, !selectedNote?.transcriptionJson?.starred)}>
+        <EntryReader title={entryPresentation(selectedNote || { jsonFile: selectedFile }).title} dateLabel={entryPresentation(selectedNote || { jsonFile: selectedFile }).dateLabel} starred={Boolean(selectedNote?.transcriptionJson?.starred)} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} previousDisabled={requestBusy || committedKey !== searchKey || !adjacentEntry(visibleItems, selectedFile, -1)} nextDisabled={requestBusy || committedKey !== searchKey || (!adjacentEntry(visibleItems, selectedFile, 1) && (!entryPage?.hasMore || cursorExpired || !visibleItems.some(note => note.jsonFile === selectedFile)))} panelHidden={askVisible} hasAnswer={Boolean(askSession)} bind:heading={detailHeading} bind:scrollElement={detailScroll} on:scroll={() => saveReader()} on:previous={() => stepEntry(-1)} on:next={() => stepEntry(1)} on:close={closeDetail} on:answer={showAsk} on:star={() => starNote(selectedFile, !selectedNote?.transcriptionJson?.starred)}>
             {#if cursorExpired}<p class="outside-results" role="status">Results changed or expired. <button class="dw-text-btn" disabled={requestBusy} on:click={refreshResults}>Refresh results</button></p>
             {:else if moreError}<p class="dw-error" role="alert">{moreError} <button class="dw-text-btn" on:click={loadMore}>Retry loading more</button></p>{/if}
             {#if outsideResults}<p class="outside-results" role="status">This entry is outside the current results. <button class="dw-text-btn" on:click={closeDetail}>Close entry</button></p>{/if}
@@ -1262,7 +1375,7 @@
             {:else if selectedNote}
               {#if selectedNote.transcriptionJson?._pending && selectedActivity}<PendingEntry item={selectedActivity} savedTime={readerState.time} on:time={event=>onAudioTime(selectedNote,event.detail)} />
               {:else}{#key selectedFile}
-                <NoteCard transcription={selectedNote} variant="detail" activityItem={selectedActivity} expanded={true} selected={true} query={searchQuery} {selectedTags} showRaw={Boolean(showRaw[selectedFile])} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} detailTab={readerState.tab} savedTime={readerState.time} on:tab={onReaderTab} saveDisplayTitle={saveTitle} {landCue} {passageRequest} {saveMoment} {connected} saveMayDoStatus={setMayDoStatus} extractMayDos={extractNoteMayDos} on:configurecleanup={() => dispatch('configurecleanup')}
+                <NoteCard transcription={selectedNote} variant="detail" activityItem={selectedActivity} expanded={true} selected={true} query={searchQuery} {selectedTags} showRaw={Boolean(showRaw[selectedFile])} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} detailTab={readerState.tab} savedTime={readerState.time} on:tab={onReaderTab} saveDisplayTitle={saveTitle} {landCue} {passageRequest} {saveMoment} {connected} saveMayDoStatus={setMayDoStatus} extractMayDos={extractNoteMayDos} on:configurecleanup={() => dispatch('configurecleanup')} askEnabled={connected} on:ask={askRecording}
                               on:toggle={(event) => openEntry(event.detail)}
             on:star={(event) => starNote(event.detail.jsonFile, event.detail.starred)}
             on:tag={(event) => toggleTag(event.detail)}
@@ -1285,6 +1398,14 @@
               {/key}{/if}
             {:else}<p class="dw-empty">This entry is unavailable.</p>{/if}
         </EntryReader>
+      {/if}
+      {#if askSession}
+        {#key askSession.id}
+          <JournalAsk bind:this={askPanel} scope={askSession.scope} title={askSession.title} scopeDetails={askSession.scopeDetails}
+            hidden={!askVisible} {connected} canWiden={Boolean(askSession.dateScoped && askSession.key === searchKey)}
+            on:close={closeAsk} on:source={openAskSource} on:review={reviewAskTranscript} on:widen={widenAnswerSearch} on:settings={() => dispatch('configurecleanup')}
+          />
+        {/key}
       {/if}
   </div>
 </section>
