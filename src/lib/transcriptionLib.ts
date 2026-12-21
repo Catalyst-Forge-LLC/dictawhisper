@@ -23,7 +23,8 @@ import type { TranscriptionDocument } from '../types/transcription.ts';
 import { applyCleanupProvenance, dictawhisperVersion } from './cleanupProvenanceLib.ts';
 import { dropSidecar, indexSidecar, notesIndexReload } from './journalService.ts';
 import {getJournalIndex} from './journalIndexLib.ts';
-import { isMayDoStatus, mayDoCandidateSchema, mayDoSourceHash, mayDoSummary, mergeMayDos, validMayDos, MAY_DO_VERSION } from './mayDoLib.ts';
+import { isMayDoStatus, mayDoCandidateSchema, mayDoSourceHash, mayDoSourceText, mayDoSummary, mergeMayDos, validMayDos, MAY_DO_VERSION } from './mayDoLib.ts';
+import { displayedTranscriptPassages } from '../shared/passageReference.ts';
 
 export const transcriptions: Record<string, any> = {};
 
@@ -308,8 +309,9 @@ async function cleanTranscriptionOnce(file: string, callback: (err: Error | null
     if (fresh.text !== initialHumanEdits.text) throw new Error('Original transcript changed during cleanup; retry.');
     preserveHumanEdits(transcriptionJson, initialHumanEdits, fresh);
     if (Array.isArray(jsonCompletion.mayDos)) {
-      transcriptionJson.mayDos = mergeMayDos(fresh?.mayDos, jsonCompletion.mayDos, transcriptionJson.text, transcriptionJson.playbackCues);
-      transcriptionJson.mayDoExtraction = { version: MAY_DO_VERSION, sourceHash: mayDoSourceHash(transcriptionJson.cleanedTranscription.trim()), createdAt: new Date().toISOString(), model: String(meta?.model || config.ollanet.cleanModel), host: String(meta?.machine || config.ollanet.machine) };
+      const source = mayDoSourceText(transcriptionJson, 'original');
+      transcriptionJson.mayDos = mergeMayDos(fresh?.mayDos, jsonCompletion.mayDos, source, displayedTranscriptPassages(transcriptionJson, true));
+      transcriptionJson.mayDoExtraction = { version: MAY_DO_VERSION, sourceKind: 'original', sourceHash: mayDoSourceHash(source), createdAt: new Date().toISOString(), model: String(meta?.model || config.ollanet.cleanModel), host: String(meta?.machine || config.ollanet.machine) };
       delete transcriptionJson.mayDoError;
     } else {
       transcriptionJson.mayDos = fresh?.mayDos || [];

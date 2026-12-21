@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { mergeMayDos, mayDoSourceHash, parseMayDoFilter } from '../src/lib/mayDoLib.ts';
+import { mergeMayDos, mayDoExtractionState, mayDoSourceHash, parseMayDoFilter } from '../src/lib/mayDoLib.ts';
 import { backfillMayDos, type MayDoBackfillJob } from '../src/lib/mayDoBackfillLib.ts';
 import { extractMayDos } from '../src/lib/mayDoService.ts';
 import { patchTranscription } from '../src/lib/transcriptionLib.ts';
@@ -53,6 +53,7 @@ test('manual extraction preserves concurrent edits and rejects changed transcrip
     assert.equal(result.transcriptionJson.starred, true);
     assert.equal(result.transcriptionJson.mayDos?.[0].status, 'done');
     assert.equal(read().mayDoExtraction.sourceHash, mayDoSourceHash(source));
+    assert.equal(read().mayDoExtraction.sourceKind, 'original');
     const before = read().mayDos;
     await assert.rejects(extractMayDos(file, async () => { throw new Error('Model unavailable'); }), /Model unavailable/);
     assert.deepEqual(read().mayDos, before);
@@ -68,6 +69,30 @@ test('manual extraction preserves concurrent edits and rejects changed transcrip
     patchTranscription(file, { mayDo: { id: before[0].id, status: 'dismissed' } });
     assert.equal(read().mayDos[0].status, 'dismissed');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('MayDo extraction records the actual source and changes only when that transcript changes', async () => {
+  const readable = source + ' I will call after lunch.';
+  const originalProvenance = {
+    text: source, cleanedTranscription: readable,
+    mayDoExtraction: { version: 1 as const, sourceKind: 'original' as const, sourceHash: mayDoSourceHash(source), createdAt: '2026-12-01' },
+  };
+  assert.equal(mayDoExtractionState({ ...originalProvenance, cleanedTranscription: 'A new reading.' }), 'current');
+  assert.equal(mayDoExtractionState({ ...originalProvenance, text: 'A new speech transcription.' }), 'stale');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dw-maydo-source-'));
+  const file = path.join(dir, 'note.json');
+  try {
+    fs.writeFileSync(file, JSON.stringify(originalProvenance));
+    const result = await extractMayDos(file, async seen => {
+      assert.equal(seen, readable);
+      return { mayDos: [candidate] };
+    });
+    assert.equal(result.transcriptionJson.mayDoExtraction?.sourceKind, 'readable');
+    assert.equal(result.transcriptionJson.mayDoExtraction?.sourceHash, mayDoSourceHash(readable));
+    assert.equal(mayDoExtractionState({ ...result.transcriptionJson, cleanedTranscription: 'A new reading.' }), 'stale');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 const job = (): MayDoBackfillJob => ({ running: true, stopping: false, total: 4, processed: 0, updated: 0, failed: 0, skipped: 0, current: '', errors: [] });

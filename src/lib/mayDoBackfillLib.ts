@@ -1,5 +1,5 @@
 import type { TranscriptionDocument } from '../types/transcription.ts';
-import { MAY_DO_VERSION, mayDoSourceHash } from './mayDoLib.ts';
+import { mayDoExtractionState, mayDoSourceText } from './mayDoLib.ts';
 
 export type MayDoBackfillJob = {
   running: boolean; stopping: boolean; total: number; processed: number;
@@ -7,7 +7,7 @@ export type MayDoBackfillJob = {
   errors: { file: string; error: string }[]; startedAt?: string; finishedAt?: string;
 };
 
-export const mayDoSource = (json: TranscriptionDocument) => String(json.cleanedTranscription || json.text || '').trim();
+export const mayDoSource = (json: TranscriptionDocument) => mayDoSourceText(json);
 
 export async function backfillMayDos(
   files: string[], job: MayDoBackfillJob, refresh: boolean,
@@ -21,8 +21,7 @@ export async function backfillMayDos(
       try {
         const json = read(file);
         const source = mayDoSource(json);
-        const current = !json.mayDoError && json.mayDoExtraction?.version === MAY_DO_VERSION
-          && json.mayDoExtraction.sourceHash === mayDoSourceHash(source);
+        const current = mayDoExtractionState(json) === 'current';
         if (!source || json.audioError || (!refresh && current)) job.skipped++;
         else { await extract(file); job.updated++; }
       } catch (error) {

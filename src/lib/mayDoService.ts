@@ -11,11 +11,11 @@ import { cleanWithOllanet, describeCleanError } from './ollanetLib.ts';
 import { ollanetIsConfigured } from './ollanetReadyLib.ts';
 import { parseJSON } from './jsonLib.ts';
 import { ensurePlaybackCues } from './alignLib.ts';
-import { mayDoCandidateSchema, mayDoSourceHash, mergeMayDos, MAY_DO_VERSION, mayDoExtractionState } from './mayDoLib.ts';
+import { mayDoCandidateSchema, mayDoSourceHash, mayDoSourceKind, mayDoSourceText, mergeMayDos, MAY_DO_VERSION, mayDoExtractionState } from './mayDoLib.ts';
 import { indexSidecar, listInboxNotes } from './journalService.ts';
 import { emitNotesIndex, transcriptions } from './transcriptionLib.ts';
 import { resolveAllowedPath } from './pathAllowLib.ts';
-import { mayDoSource as sourceOf } from './mayDoBackfillLib.ts';
+import { displayedTranscriptPassages } from '../shared/passageReference.ts';
 import { MayDoJobStore } from './mayDoJobLib.ts';
 
 type ExtractResult = { mayDos: unknown[]; model?: string; host?: string };
@@ -40,16 +40,17 @@ export async function extractMayDos(jsonFile: string, runner: MayDoRunner = runM
   if (pending) return pending;
   const task = (async () => {
     const initial = JSON.parse(fs.readFileSync(key, 'utf8')) as TranscriptionDocument;
-    const source = sourceOf(initial);
+    const sourceKind = mayDoSourceKind(initial);
+    const source = mayDoSourceText(initial, sourceKind);
     if (!source || initial.audioError) throw new Error('This entry has no readable transcript to extract MayDos from.');
     try {
       activity.update(key, 'extracting_maydos', { hasTranscript: true });
       const result = await runner(source);
       const fresh = JSON.parse(fs.readFileSync(key, 'utf8')) as TranscriptionDocument;
-      if (sourceOf(fresh) !== source) throw new Error('The transcript changed during extraction. Please retry.');
+      if (mayDoSourceKind(fresh) !== sourceKind || mayDoSourceText(fresh, sourceKind) !== source) throw new Error('The transcript changed during extraction. Please retry.');
       ensurePlaybackCues(fresh);
-      fresh.mayDos = mergeMayDos(fresh.mayDos, result.mayDos, source, fresh.playbackCues);
-      fresh.mayDoExtraction = { version: MAY_DO_VERSION, sourceHash: mayDoSourceHash(source), createdAt: new Date().toISOString(), model: result.model, host: result.host };
+      fresh.mayDos = mergeMayDos(fresh.mayDos, result.mayDos, source, displayedTranscriptPassages(fresh, sourceKind === 'original'));
+      fresh.mayDoExtraction = { version: MAY_DO_VERSION, sourceKind, sourceHash: mayDoSourceHash(source), createdAt: new Date().toISOString(), model: result.model, host: result.host };
       delete fresh.mayDoError;
       save(key, fresh);
       activity.update(key, fresh.cleanedTranscription ? 'ready' : 'raw_only', { hasTranscript: true });

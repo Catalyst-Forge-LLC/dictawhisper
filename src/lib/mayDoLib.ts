@@ -23,6 +23,13 @@ export function parseMayDoStatusSet(value: unknown): MayDoStatus[] | undefined {
   return MAY_DO_STATUSES.filter(status => values.includes(status));
 }
 export const mayDoSourceHash = (text: string) => createHash('sha256').update(text).digest('hex');
+export type MayDoSourceKind = 'original' | 'readable';
+export function mayDoSourceKind(json: TranscriptionDocument): MayDoSourceKind {
+  return String(json.cleanedTranscription || '').trim() ? 'readable' : 'original';
+}
+export function mayDoSourceText(json: TranscriptionDocument, kind = mayDoSourceKind(json)) {
+  return String((kind === 'readable' ? json.cleanedTranscription : json.text) || '').trim();
+}
 const normalized = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 export function validMayDos(value: unknown): MayDo[] {
@@ -68,6 +75,7 @@ export function mayDoSummary(value: unknown) {
 export function mayDoExtractionState(json: TranscriptionDocument) {
   if (json.mayDoError) return 'error';
   if (!json.mayDoExtraction) return 'none';
-  const source = String(json.cleanedTranscription || json.text || '').trim();
-  return json.mayDoExtraction.version === MAY_DO_VERSION && json.mayDoExtraction.sourceHash === mayDoSourceHash(source) ? 'current' : 'stale';
+  // Records written before sourceKind used the preferred transcript's hash.
+  const source = mayDoSourceText(json, json.mayDoExtraction.sourceKind);
+  return source && json.mayDoExtraction.version === MAY_DO_VERSION && json.mayDoExtraction.sourceHash === mayDoSourceHash(source) ? 'current' : 'stale';
 }

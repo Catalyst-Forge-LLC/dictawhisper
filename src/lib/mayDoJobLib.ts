@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { MAY_DO_VERSION, mayDoSourceHash } from './mayDoLib.ts';
+import { mayDoExtractionState } from './mayDoLib.ts';
 import { mayDoSource } from './mayDoBackfillLib.ts';
 import type { TranscriptionDocument } from '../types/transcription.ts';
 
@@ -105,7 +105,7 @@ export class MayDoJobStore {
         try {
           if (!json) { this.changed(); await new Promise<void>(resolve => setImmediate(resolve)); continue; }
           const source = mayDoSource(json);
-          const current = !json.mayDoError && json.mayDoExtraction?.version === MAY_DO_VERSION && json.mayDoExtraction.sourceHash === mayDoSourceHash(source);
+          const current = mayDoExtractionState(json) === 'current';
           // A crash can follow the sidecar write but precede the job checkpoint.
           const writtenThisJob = current && String(json.mayDoExtraction?.createdAt) >= String(this.job.startedAt);
           if (json.audioError) row.outcome = 'unreadable';

@@ -12,7 +12,14 @@ export type MayDo = {
   createdAt: string;
   updatedAt: string;
 };
-export type MayDoExtraction = { version: number; sourceHash: string; createdAt: string; model?: string; host?: string };
+export type MayDoExtraction = {
+  version: number;
+  sourceHash: string;
+  sourceKind?: 'original' | 'readable';
+  createdAt: string;
+  model?: string;
+  host?: string;
+};
 
 export type WhisperWord = {
   word: string;
