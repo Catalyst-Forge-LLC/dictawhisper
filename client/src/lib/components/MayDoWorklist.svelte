@@ -7,6 +7,7 @@
   import AppIcon from './AppIcon.svelte';
   import MayDoComparison from './MayDoComparison.svelte';
   import MayDoHandoffDialog from './MayDoHandoffDialog.svelte';
+  import MayDoHandoffHistory from './MayDoHandoffHistory.svelte';
 
   export let connected = false;
   export let hidden = false;
@@ -18,6 +19,7 @@
   const labels = { selected: 'Selected', suggested: 'Suggested', done: 'Done', dismissed: 'Dismissed' };
   const statuses = ['selected', 'suggested', 'done', 'dismissed'];
   const pageSize = 24;
+  const pendingHistoryKey = 'dictawhisper.pendingMayDoHandoffReceipts';
   let mounted = false;
   let heading;
   let sourceTrigger;
@@ -48,9 +50,18 @@
   let exportButton;
   let reviewExportButton;
   let resultsList;
+  let historyOpen = false;
+  let historyPane;
+  let historyButton;
+  let resendDestination = null;
+  let pendingHistory = [];
+  let savingHistory = false;
+  let historyError = '';
+  let historyVersion = 0;
 
   $: filterKey = serialize(filters);
   $: if (mounted && !hidden) synchronize(connected, filterKey, version);
+  $: if (mounted && connected) void savePendingHistory();
 
   function key(item) { return JSON.stringify([item.file || item.entryId, item.id]); }
 
@@ -170,8 +181,54 @@
     else void load(false, Math.max(pageSize, rows.length), true);
   }
 
+  async function showHistory() {
+    sourceTrigger = null;
+    historyOpen = true;
+    await tick();
+    historyPane?.focusPanel();
+  }
+
+  async function closeHistory() {
+    historyOpen = false;
+    sourceTrigger = null;
+    await tick();
+    historyButton?.focus({ preventScroll: true });
+  }
+
+  function reviewChanged(event) {
+    resendDestination = event.detail.destination;
+    exportItems = event.detail.items;
+    handoffResult = null;
+  }
+
+  function rememberPendingHistory(pending) {
+    pendingHistory = pending;
+    try {
+      if (pending.length) sessionStorage.setItem(pendingHistoryKey, JSON.stringify(pending));
+      else sessionStorage.removeItem(pendingHistoryKey);
+    } catch { /* the receipt stays available in this view */ }
+  }
+
+  async function savePendingHistory() {
+    if (!connected || savingHistory || !pendingHistory.length) return;
+    savingHistory = true;
+    historyError = '';
+    try {
+      while (connected && pendingHistory.length) {
+        await requestJournalLinks('/notes/may-dos/handoff/receipt', { body: pendingHistory[0], signal: AbortSignal.timeout(10_000) });
+        rememberPendingHistory(pendingHistory.slice(1));
+        historyVersion++;
+      }
+    } catch {
+      historyError = 'The archive confirmed delivery. DictaWhisper could not save the history yet.';
+    } finally {
+      savingHistory = false;
+    }
+  }
+
   async function startExport() {
     handoffResult = null;
+    resendDestination = null;
     choosingExport = true;
     await tick();
     (resultsList?.querySelector('input[type="checkbox"]') || heading)?.focus({ preventScroll: true });
@@ -185,7 +242,7 @@
   }
 
   function removeFromExport(item) {
-    chooseForExport(item, false);
+    if (!resendDestination) chooseForExport(item, false);
     exportItems = exportItems.filter(row => key(row) !== key(item));
   }
 
@@ -193,13 +250,26 @@
     choosingExport = false;
     exportItems = null;
     exportSelection = new Map();
+    resendDestination = null;
     handoffResult = result;
+    if (result?.tracking) {
+      rememberPendingHistory([...pendingHistory, result.tracking]);
+      void savePendingHistory();
+    }
     await tick();
-    (exportButton && !exportButton.disabled ? exportButton : heading)?.focus({ preventScroll: true });
+    if (historyOpen) historyPane?.focusPanel();
+    else (exportButton && !exportButton.disabled ? exportButton : heading)?.focus({ preventScroll: true });
   }
 
   async function returnToExport(refresh) {
     exportItems = null;
+    resendDestination = null;
+    if (historyOpen) {
+      if (refresh) void historyPane?.refresh();
+      await tick();
+      historyPane?.focusPanel();
+      return;
+    }
     if (refresh) void load(false, Math.max(pageSize, rows.length), true);
     await tick();
     const next = reviewExportButton && !reviewExportButton.disabled ? reviewExportButton : resultsList?.querySelector('input[type="checkbox"]');
@@ -237,10 +307,17 @@
     if (sourceTrigger?.isConnected && sourceTrigger.getClientRects().length && !sourceTrigger.disabled) {
       sourceTrigger.focus({ preventScroll: true });
     } else if (comparison) comparisonPanel?.focusPanel();
+    else if (historyOpen) historyPane?.focusPanel();
     else heading?.focus({ preventScroll: true });
   }
 
-  onMount(() => { mounted = true; });
+  onMount(() => {
+    try {
+      const stored = JSON.parse(sessionStorage.getItem(pendingHistoryKey) || '[]');
+      if (Array.isArray(stored)) pendingHistory = stored;
+    } catch { /* no recoverable receipt */ }
+    mounted = true;
+  });
   onDestroy(() => loading?.controller.abort());
 </script>
 
@@ -249,11 +326,35 @@
     <MayDoComparison bind:this={comparisonPanel} item={comparison} {connected} {hidden} {version}
       on:close={closeComparison} on:source={fromComparison} on:groupchange={groupChanged}/>
   {/if}
-  <div class:panel-hidden={Boolean(comparison)}>
+  {#if handoffResult || pendingHistory.length}
+    <div class="handoff-feedback">
+      {#if handoffResult?.kind === 'direct'}
+        {@const { added, updated, unchanged, older } = handoffResult.receipt}
+        <p role="status"><strong>{handoffResult.archiveLabel} confirmed the handoff.</strong> {added} added · {updated} updated · {unchanged} already current{older ? ` · ${older} older copies skipped` : ''}</p>
+        {#if !handoffResult.tracking}<p class="dw-muted">Update ExoMetaCortex to track individual statuses from direct sends.</p>{/if}
+      {:else if handoffResult?.kind === 'file'}
+        <p role="status">Export prepared for {handoffResult.count} {handoffResult.count === 1 ? 'MayDo' : 'MayDos'}. In ExoMetaCortex, open <strong>MayDos → From DictaWhisper</strong> and choose the downloaded file.</p>
+      {/if}
+      {#if savingHistory}<p class="dw-muted" role="status">Saving handoff history…</p>
+      {:else if pendingHistory.length}
+        <div class="actions"><p role="status">{historyError || 'Handoff history will be saved when DictaWhisper reconnects.'}</p>
+          <button type="button" class="dw-btn-secondary dw-btn-compact" disabled={!connected} on:click={savePendingHistory}>Retry saving history</button></div>
+      {/if}
+    </div>
+  {/if}
+  {#if historyOpen}
+    <MayDoHandoffHistory bind:this={historyPane} {connected} {hidden} version={`${version}:${historyVersion}`}
+      on:close={closeHistory} on:review={reviewChanged} on:source={fromComparison}/>
+  {/if}
+  <div class:panel-hidden={Boolean(comparison) || historyOpen}>
     <header class="action-heading">
       <h2 bind:this={heading} tabindex="-1">MayDo actions</h2>
-      {#if !choosingExport}<button class="dw-btn-secondary dw-btn-compact dw-with-icon" type="button" bind:this={exportButton}
-        disabled={!connected || !rows.length} on:click={startExport}><AppIcon name="link" size={16}/>Handoff to ExoMetaCortex</button>{/if}
+      {#if !choosingExport}<div class="actions">
+        <button class="dw-btn-secondary dw-btn-compact dw-with-icon" type="button" bind:this={historyButton}
+          on:click={showHistory}><AppIcon name="clock" size={16}/>Sent MayDos</button>
+        <button class="dw-btn-secondary dw-btn-compact dw-with-icon" type="button" bind:this={exportButton}
+          disabled={!connected || !rows.length} on:click={startExport}><AppIcon name="link" size={16}/>Handoff to ExoMetaCortex</button>
+      </div>{/if}
     </header>
     <div class="statuses" role="group" aria-label="Filter MayDo status">
       {#each statuses as option}
@@ -267,12 +368,6 @@
           on:click={() => exportItems = [...exportSelection.values()]}>Review handoff</button>
         <button type="button" class="dw-text-btn" on:click={() => finishExport()}>Cancel handoff</button>
       </div>
-    {/if}
-    {#if handoffResult?.kind === 'direct'}
-      {@const { added, updated, unchanged, older } = handoffResult.receipt}
-      <p role="status"><strong>{handoffResult.archiveLabel} confirmed the handoff.</strong> {added} added · {updated} updated · {unchanged} already current{older ? ` · ${older} older copies skipped` : ''}</p>
-    {:else if handoffResult?.kind === 'file'}
-      <p role="status">Export prepared for {handoffResult.count} {handoffResult.count === 1 ? 'MayDo' : 'MayDos'}. In ExoMetaCortex, open <strong>MayDos → From DictaWhisper</strong> and choose the downloaded file.</p>
     {/if}
     {#if !connected}<p class="dw-muted" role="status">Reconnect to load or change MayDos.</p>{/if}
     {#if statusError}<p class="dw-error" role="alert">{statusError}</p>{/if}
@@ -333,7 +428,7 @@
     {/if}
   </div>
   {#if exportItems}
-    <MayDoHandoffDialog items={exportItems} {labels} {connected} on:remove={event => removeFromExport(event.detail)}
+    <MayDoHandoffDialog items={exportItems} {labels} {connected} destination={resendDestination} on:remove={event => removeFromExport(event.detail)}
       on:close={event => returnToExport(event.detail)} on:complete={event => finishExport(event.detail)}/>
   {/if}
 </section>
@@ -341,6 +436,7 @@
 <style>
   .worklist { min-width: 0; overflow-wrap: anywhere; }
   .worklist > div { padding: 12px; }
+  .worklist > .handoff-feedback { padding-bottom: 0; }
   .panel-hidden { display: none; }
   h2, h3 { margin: 0; font-size: 1rem; }
   p { margin: 4px 0 8px; }

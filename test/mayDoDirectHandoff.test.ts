@@ -139,3 +139,32 @@ test('blocked, disconnected, and canceled pop-ups leave the file path available'
   assert.match(error!.message, /canceled/);
   assert.equal(second.clock.size, 0);
 });
+
+test('resending is bound to the tracked archive and accepts its newer per-action status', async () => {
+  const wrong = fixture();
+  let problem = '';
+  const locked = openMayDoDirectHandoff(recipient, { browser: wrong.browser, expectedArchiveId: 'demo', onClose: error => { problem = error.message; } });
+  assert.equal(wrong.bootUrl().searchParams.get('archive'), 'demo');
+  wrong.receive({ type: 'connected' });
+  wrong.receive({ ...wrong.ready, archiveId: 'personal' });
+  assert.match(problem, /same archive/);
+  await assert.rejects(locked.send(bundle), /choose an archive/);
+  assert.deepEqual(wrong.messages, []);
+
+  const f = fixture();
+  const handoff = openMayDoDirectHandoff(recipient, { browser: f.browser, expectedArchiveId: 'demo' });
+  f.receive({ type: 'connected' });
+  f.receive(f.ready);
+  const received = handoff.send(bundle);
+  const snapshots = [{ entryId: 'entry-1', id: 'action-1', status: 'done', exportedAt: '2026-12-21T14:01:00.000Z' }];
+  const confirmed = { ...ack, added: 0, older: 1, snapshots };
+  const response = { type: 'result', archiveId: 'demo', requestId: f.messages[0].payload.requestId };
+  f.receive({ ...response, result: confirmed });
+  assert.deepEqual(await received, confirmed);
+
+  const next = handoff.send(bundle);
+  f.receive({ ...response, result: { ...confirmed, snapshots: [{ ...snapshots[0], id: 'other' }] } });
+  const { snapshots: _, ...aggregate } = confirmed;
+  assert.deepEqual(await next, aggregate);
+  handoff.close();
+});

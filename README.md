@@ -126,6 +126,8 @@ To share chosen actions, use **MayDos → Actions → Handoff to ExoMetaCortex**
 
 The same review offers **Download**. In ExoMetaCortex, open **MayDos → From DictaWhisper**, choose the file, and confirm the destination archive. Both paths preserve the MayDos’ statuses and source links. When a passage can no longer be located, the link opens the recording’s MayDos if the recording is still available. Run another handoff to bring over later status changes.
 
+Open **MayDos → Actions → Sent MayDos** to see the last confirmed status for each archive alongside its current DictaWhisper status. Filter to **Status changed**, choose an archive if you use several, and **Review changed MayDos** to resend just those items to that archive. A review includes up to 50 changes and you can remove individual items before sending. History starts with direct sends confirmed by both updated apps. You can review file imports in ExoMetaCortex.
+
 In a recording’s MayDos tab, use Select, Mark done, Reopen, or Restore. More offers every status, and Undo is available for five seconds. Expand **Source quote** to copy it. **Play source** appears when timing is available.
 
 Extract again refreshes suggestions while retaining stable IDs and selected, completed, and dismissed decisions. Out-of-date and failed extraction are explicit. Saved actions remain usable when the optional cleanup model is unavailable.

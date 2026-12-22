@@ -1,5 +1,6 @@
 import { MAX_MAY_DO_HANDOFF_ITEMS, MAY_DO_HANDOFF_SCHEMA, MAY_DO_HANDOFF_VERSION } from '../../../src/shared/mayDoHandoff.ts';
 import { parseMayDoSourceOrigin } from '../../../src/shared/mayDoSource.ts';
+import { MAY_DO_STATUSES } from '../../../src/shared/mayDoState.ts';
 
 const protocol = { channel: 'dictawhisper-handoff', version: 1 };
 const acknowledgementCounts = ['added', 'updated', 'unchanged', 'older'];
@@ -25,14 +26,38 @@ function readArchive(message) {
   return { archiveId, archiveLabel };
 }
 
-function readAcknowledgement(result, count) {
-  if (!result || result.status !== 'ok'
-    || !acknowledgementCounts.every(key => Number.isSafeInteger(result[key]) && result[key] >= 0)
-    || acknowledgementCounts.reduce((total, key) => total + result[key], 0) !== count) return null;
-  return { status: 'ok', added: result.added, updated: result.updated, unchanged: result.unchanged, older: result.older };
+function readSnapshots(snapshots, bundle, older) {
+  if (!Array.isArray(snapshots) || snapshots.length !== bundle.items.length) return null;
+  const key = ({ entryId, id }) => JSON.stringify([entryId, id]);
+  const remaining = new Map(bundle.items.map(item => [key(item), item.status]));
+  const confirmed = [];
+  let newer = 0;
+  for (const snapshot of snapshots) {
+    if (!snapshot) return null;
+    const { entryId, id, status, exportedAt } = snapshot;
+    if (typeof entryId !== 'string' || typeof id !== 'string') return null;
+    const itemKey = key(snapshot);
+    if (!remaining.has(itemKey) || !MAY_DO_STATUSES.includes(status) || typeof exportedAt !== 'string') return null;
+    const time = new Date(exportedAt);
+    if (!Number.isFinite(time.valueOf()) || time.toISOString() !== exportedAt || exportedAt < bundle.exportedAt) return null;
+    if (exportedAt === bundle.exportedAt && status !== remaining.get(itemKey)) return null;
+    if (exportedAt > bundle.exportedAt) newer++;
+    remaining.delete(itemKey);
+    confirmed.push({ entryId, id, status, exportedAt });
+  }
+  return newer === older ? confirmed : null;
 }
 
-export function openMayDoDirectHandoff(address, { onConnect, onArchive, onClose, browser = window } = {}) {
+function readAcknowledgement(result, bundle) {
+  if (!result || result.status !== 'ok'
+    || !acknowledgementCounts.every(key => Number.isSafeInteger(result[key]) && result[key] >= 0)
+    || acknowledgementCounts.reduce((total, key) => total + result[key], 0) !== bundle.items.length) return null;
+  const snapshots = readSnapshots(result.snapshots, bundle, result.older);
+  return { status: 'ok', added: result.added, updated: result.updated, unchanged: result.unchanged, older: result.older,
+    ...(snapshots && { snapshots }) };
+}
+
+export function openMayDoDirectHandoff(address, { expectedArchiveId, onConnect, onArchive, onClose, browser = window } = {}) {
   const origin = normalizeExoMetaCortexOrigin(address);
   if (!origin) throw new Error('Enter the ExoMetaCortex address with HTTP or HTTPS and no page path.');
   const from = parseMayDoSourceOrigin(browser.location.origin);
@@ -40,7 +65,7 @@ export function openMayDoDirectHandoff(address, { onConnect, onArchive, onClose,
 
   const session = newId(browser.crypto);
   const url = new URL('/may-dos/dictawhisper/', origin);
-  url.search = new URLSearchParams({ handoff: session, from }).toString();
+  url.search = new URLSearchParams({ handoff: session, from, ...(expectedArchiveId && { archive: expectedArchiveId }) }).toString();
   const popup = browser.open(url.href, '_blank', 'popup,width=620,height=680');
   if (!popup) throw new Error('The browser blocked the ExoMetaCortex window. Allow pop-ups for DictaWhisper or download the file.');
 
@@ -87,11 +112,15 @@ export function openMayDoDirectHandoff(address, { onConnect, onArchive, onClose,
     } else if (message.type === 'ready' && connected && !archive) {
       const chosen = readArchive(message);
       if (!chosen) return;
+      if (expectedArchiveId && chosen.archiveId !== expectedArchiveId) {
+        close(new Error('Choose the same archive that received these MayDos, or download the file.'));
+        return;
+      }
       archive = chosen;
       browser.clearTimeout(selectionTimer);
       onArchive?.({ ...archive });
     } else if (message.type === 'result' && pending && message.requestId === attempt.requestId && message.archiveId === archive.archiveId) {
-      const result = readAcknowledgement(message.result, attempt.bundle.items.length);
+      const result = readAcknowledgement(message.result, attempt.bundle);
       if (result) finish(result);
       else if (message.result?.status === 'error' && typeof message.result.message === 'string') {
         finish(null, new Error(message.result.message.trim().slice(0, 350) || 'ExoMetaCortex could not confirm the import. Try sending again or download the file.'));

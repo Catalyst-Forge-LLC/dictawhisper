@@ -7,6 +7,7 @@
   export let items;
   export let labels;
   export let connected;
+  export let destination = null;
 
   const dispatch = createEventDispatcher();
   const receiverPreference = 'dictawhisper.exoMetaCortexAddress';
@@ -23,6 +24,7 @@
   let prepared;
   let operation;
   let action = '';
+  let awaitingReceipt = false;
   let error = '';
   let destinationError = '';
   let reviewAgain = false;
@@ -35,6 +37,7 @@
   }
 
   function close() {
+    if (awaitingReceipt) return;
     operation?.abort();
     disconnect();
     dialog.close();
@@ -55,15 +58,16 @@
 
   function chooseArchive() {
     if (operation || !receiver.reportValidity()) return;
-    const destination = normalizeExoMetaCortexOrigin(address);
-    if (!destination) {
+    const receiverOrigin = normalizeExoMetaCortexOrigin(address);
+    if (!receiverOrigin) {
       destinationError = 'Enter the HTTP or HTTPS address where you open ExoMetaCortex.';
       return;
     }
     editDestination();
-    address = destination;
+    address = receiverOrigin;
     try {
-      bridge = openMayDoDirectHandoff(destination, {
+      bridge = openMayDoDirectHandoff(receiverOrigin, {
+        expectedArchiveId: destination?.archiveId,
         onConnect: () => { pairing = 'Choose an archive in the ExoMetaCortex window.'; },
         onArchive: chosen => { archive = chosen; pairing = ''; },
         onClose: failure => {
@@ -74,7 +78,9 @@
         },
       });
       pairing = 'Opening ExoMetaCortex…';
-      try { localStorage.setItem(receiverPreference, destination); } catch { /* this handoff still works */ }
+      if (!destination) {
+        try { localStorage.setItem(receiverPreference, receiverOrigin); } catch { /* this handoff still works */ }
+      }
     } catch (failure) {
       destinationError = failure.message;
     }
@@ -121,9 +127,15 @@
         if (bridge !== session) throw new Error('The archive window closed. Choose the archive again or download the file.');
         // Retry the same checked snapshot if the receiver saved it but its reply was lost.
         prepared = bundle;
+        awaitingReceipt = true;
         const receipt = await session.send(bundle);
         if (request.signal.aborted) return;
-        outcome = { kind, archiveLabel: target.archiveLabel, receipt };
+        const tracking = receipt.snapshots && {
+          destination: { origin: address, archiveId: target.archiveId, archiveLabel: target.archiveLabel },
+          sent: { exportedAt: bundle.exportedAt, items: bundle.items.map(({ entryId, id, status, title, recordingTitle }) => ({ entryId, id, status, title, recordingTitle })) },
+          snapshots: receipt.snapshots,
+        };
+        outcome = { kind, archiveLabel: target.archiveLabel, receipt, tracking };
       } else {
         download(bundle);
         outcome = { kind, count: bundle.items.length };
@@ -139,13 +151,17 @@
       if (operation === request) {
         operation = null;
         action = '';
+        awaitingReceipt = false;
       }
     }
   }
 
   onMount(() => {
     origin = window.location.origin;
-    try { address = normalizeExoMetaCortexOrigin(localStorage.getItem(receiverPreference)) || ''; } catch { /* optional preference */ }
+    if (destination) address = destination.origin;
+    else {
+      try { address = normalizeExoMetaCortexOrigin(localStorage.getItem(receiverPreference)) || ''; } catch { /* optional preference */ }
+    }
     dialog.showModal();
     heading.focus();
   });
@@ -157,8 +173,8 @@
 
 <dialog bind:this={dialog} aria-labelledby="maydo-handoff-title" on:cancel|preventDefault={close}>
   <header>
-    <h2 id="maydo-handoff-title" bind:this={heading} tabindex="-1">Handoff to ExoMetaCortex</h2>
-    <button class="dw-btn-secondary dw-btn-compact" type="button" on:click={close}>Back to selection</button>
+    <h2 id="maydo-handoff-title" bind:this={heading} tabindex="-1">{destination ? 'Review changed MayDos' : 'Handoff to ExoMetaCortex'}</h2>
+    <button class="dw-btn-secondary dw-btn-compact" type="button" disabled={awaitingReceipt} on:click={close}>{destination ? 'Back to history' : 'Back to selection'}</button>
   </header>
   <p class="dw-muted">Send the chosen MayDos with their statuses, source quotes, and passage links.</p>
   <ul aria-label="MayDos to hand off">
@@ -173,13 +189,16 @@
     {/each}
   </ul>
   <div class="destination">
+    {#if destination}<p>Resend to <strong>{destination.archiveLabel}</strong></p>{/if}
     <label for="maydo-handoff-receiver">ExoMetaCortex address</label>
     <div class="destination-controls">
       <input id="maydo-handoff-receiver" type="url" class="dw-input" bind:this={receiver} bind:value={address}
-        required autocapitalize="off" spellcheck="false" disabled={Boolean(operation)} on:input={editDestination}/>
-      <button type="button" class="dw-btn-secondary" disabled={!address.trim() || Boolean(operation)} on:click={chooseArchive}>
-        {archive ? 'Choose another archive' : pairing ? 'Reopen archive chooser' : 'Choose archive'}
-      </button>
+        required autocapitalize="off" spellcheck="false" readonly={Boolean(destination)} disabled={Boolean(operation)} on:input={editDestination}/>
+      {#if !destination || !archive}
+        <button type="button" class="dw-btn-secondary" disabled={!address.trim() || Boolean(operation)} on:click={chooseArchive}>
+          {pairing ? 'Reopen archive chooser' : destination ? `Confirm ${destination.archiveLabel}` : archive ? 'Choose another archive' : 'Choose archive'}
+        </button>
+      {/if}
     </div>
     {#if pairing}<p class="dw-muted" role="status">{pairing}</p>{/if}
     {#if archive}<p role="status">Destination archive <strong>{archive.archiveLabel}</strong></p>{/if}
