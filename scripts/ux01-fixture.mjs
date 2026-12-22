@@ -37,6 +37,7 @@ const changeFixture = process.env.DICTA_FIXTURE_CHANGES === '1';
 const mayDoWorklistFixture = process.env.DICTA_FIXTURE_MAYDO_WORKLIST === '1';
 const correctionFixture = process.env.DICTA_FIXTURE_CORRECTIONS === '1';
 const threadFixture = changeFixture || process.env.DICTA_FIXTURE_THREADS === '1';
+const briefFixture = answerFixture && threadFixture;
 const meaningFixture = answerFixture || cleanupPreviewFixture || continuityFixture || reviewFixture || changeFixture || process.env.DICTA_FIXTURE_MEANING === '1';
 const smallFixture = meaningFixture || personalFixture || threadFixture || mayDoWorklistFixture || correctionFixture;
 const momentFixture = meaningFixture || threadFixture || mayDoWorklistFixture || correctionFixture || process.env.DICTA_FIXTURE_MOMENTS === '1';
@@ -116,6 +117,16 @@ if (meaningFixture) {
         const timer = setTimeout(() => res.json({ message: { content: JSON.stringify({ cleanedTranscription }) }, done: true }), 420);
         res.once('close', () => clearTimeout(timer));
         return;
+      }
+      if (briefFixture && /bracket/i.test(question)) {
+        const claims = [
+          ['The garage needs a copper mounting bracket.', 'The blue rain diverter needs a copper mounting bracket.'],
+          ['The supplier has a copper bracket in stock.', 'They have a copper mounting bracket for the blue rain diverter in stock.'],
+        ].flatMap(([text, quote]) => {
+          const source = sources.find(source => source.quote.includes(quote));
+          return source ? [{ text, sources: [{ id: source.id, quote }] }] : [];
+        });
+        return res.json({ message: { content: JSON.stringify({ status: claims.length ? 'answered' : 'insufficient', claims }) }, done: true });
       }
       const garden = sources.find(source => /gravel trench/.test(source.quote));
       const content = /flood|rainwater|drain/i.test(question) && garden
@@ -314,6 +325,7 @@ if (!smallFixture) {
   for (const row of index.rowsNeedingEmbed()) index.putEmbedding(row.rowid, [1, 0]);
 }
 const app = express();
+app.post('/notes/threads', express.json({ limit: '320kb' }));
 app.use(express.json());
 // Persist model choices only inside this fixture, never in the operator's config.
 const fixtureConfig = path.join(root,'fixture-config.json');
@@ -393,7 +405,7 @@ if (smallFixture) {
     || (personalFixture && route.path === '/settings/my-words')
     || ((answerFixture || reviewFixture || changeFixture) && route.path === '/notes/ask')
     || (reviewFixture && route.path === '/notes/review')
-    || (threadFixture && ['/notes/related', '/notes/threads', '/notes/threads/open'].includes(route.path))
+    || (threadFixture && ['/notes/related', '/notes/threads', '/notes/threads/open', '/notes/threads/brief'].includes(route.path))
     || (changeFixture && route.path === '/notes/threads/changes')
     || (mayDoWorklistFixture && ['/notes/may-dos/worklist', '/notes/may-dos/duplicates', '/notes/may-dos/group', '/notes/may-dos/source', '/notes/may-dos/handoff', '/notes/may-dos/handoff/history', '/notes/may-dos/handoff/receipt'].includes(route.path))
     || (correctionFixture && route.path.startsWith('/notes/transcript-corrections'))
@@ -525,6 +537,12 @@ if (process.env.DICTA_FIXTURE_AUDIO_RESCUE === '1') {
 app.get('/audio', (req, res) => { if (String(req.query.file).includes('Fixture 197')) { res.status(404).json({ error: 'Missing fixture audio' }); return; } res.sendFile(fixtureAudio); });
 app.post('/__fixture/expire', (_req, res) => { fixtureTime += 60_001; res.json({ ok: true }); });
 app.get('/__fixture/events', (_req, res) => res.json({ root, requests }));
+if (briefFixture) {
+  app.post('/__fixture/ask-offline', (_req, res) => {
+    config.ollanet.cleanModel = '';
+    res.json({ ok: true });
+  });
+}
 app.post('/__fixture/advance',(req,res)=>{
   const item=activity.snapshot().items.find(item=>item.uploadId===req.body.uploadId)||activity.snapshot().items[0];
   if(!item)return res.status(404).json({error:'No capture'});

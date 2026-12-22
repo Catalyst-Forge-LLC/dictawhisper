@@ -1,11 +1,13 @@
 <script>
   import { createEventDispatcher, onDestroy, tick } from 'svelte';
+  import { JOURNAL_BRIEF_TITLE_LIMIT } from '../../../../src/shared/journalBrief.ts';
   import { JOURNAL_THREAD_TITLE_LIMIT } from '../../../../src/shared/journalThread.ts';
   import AppIcon from './AppIcon.svelte';
   import { requestJournalLinks } from '../journalLinks.js';
 
   export let target = null;
   export let connected = false;
+  export let headingId = 'thread-picker-heading';
 
   const dispatch = createEventDispatcher();
   let dialog;
@@ -19,6 +21,9 @@
   let threads = [];
   let chosen = '';
   let title = '';
+  let briefTitle = '';
+  let selectedClaims = [];
+  let briefAttempt;
   let error = '';
   let loading;
   let saving = false;
@@ -27,6 +32,10 @@
   $: if (dialog) syncDialog(target);
   $: if (target && connected && activeTarget === target && revision === undefined && !loading && !error) void loadThreads();
   $: isNew = !chosen;
+  $: brief = target?.brief;
+  $: claimsToSave = brief?.claims.filter((_, index) => selectedClaims.includes(index)) || [];
+  $: ready = Boolean(connected && !saving && !loading && revision !== undefined
+    && (!isNew || title.trim()) && (!brief || (briefTitle.trim() && claimsToSave.length)));
 
   function syncDialog(next) {
     if (next && next !== activeTarget) {
@@ -36,6 +45,9 @@
       threads = [];
       chosen = '';
       title = '';
+      briefTitle = next.brief?.title || '';
+      selectedClaims = next.brief?.claims.map((_, index) => index) || [];
+      briefAttempt = null;
       error = '';
       saved = null;
       if (!dialog.open) dialog.showModal();
@@ -77,16 +89,38 @@
     if (!saving) target = null;
   }
 
+  function briefUpdate() {
+    const used = new Set(claimsToSave.flatMap(claim => claim.sourceIds));
+    const update = {
+      action: 'create-brief',
+      ...(isNew ? { newThreadTitle: title.trim() } : { threadId: chosen }),
+      title: briefTitle.trim(),
+      claims: claimsToSave,
+      sources: brief.sources.filter(source => used.has(source.id)),
+    };
+    const signature = JSON.stringify(update);
+    // Retry the same save after a lost response. HTTP on a LAN also supports getRandomValues.
+    if (briefAttempt?.signature !== signature) {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      bytes[6] = (bytes[6] & 15) | 64;
+      bytes[8] = (bytes[8] & 63) | 128;
+      const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+      briefAttempt = { signature, id: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}` };
+    }
+    return { ...update, requestId: briefAttempt.id };
+  }
+
   async function add() {
-    if (!target || !connected || saving || loading || revision === undefined || (isNew && !title.trim())) return;
+    if (!target || !ready) return;
     const { file, entryId, momentId } = target;
     const item = { file, entryId, momentId };
     saving = true;
     error = '';
     try {
-      const update = isNew ? { action: 'create', title: title.trim(), item } : { action: 'add', threadId: chosen, item };
+      const update = brief ? briefUpdate() : isNew ? { action: 'create', title: title.trim(), item } : { action: 'add', threadId: chosen, item };
       const data = await requestJournalLinks('/notes/threads', { body: { ...update, revision } });
-      saved = { threadId: data.thread.id, title: data.thread.title };
+      if (brief && (!data.thread?.id || !data.briefId)) throw new Error('DictaWhisper could not confirm the saved brief. You can retry this save.');
+      saved = { threadId: data.thread.id, title: data.thread.title, ...(brief && { briefId: data.briefId }) };
       dispatch('saved', saved);
       await tick();
       openThreadButton?.focus();
@@ -99,43 +133,58 @@
   }
 
   function openSavedThread() {
+    const destination = saved;
     close();
-    dispatch('openthread', { threadId: saved.threadId });
+    dispatch('openthread', { threadId: destination.threadId, ...(destination.briefId && { briefId: destination.briefId, title: destination.title }) });
   }
 
   onDestroy(() => loading?.abort());
 </script>
 
-<dialog bind:this={dialog} aria-labelledby="thread-picker-heading" on:cancel|preventDefault={close}>
+<dialog bind:this={dialog} aria-labelledby={headingId} on:cancel|preventDefault={close}>
   <header class="picker-header">
-    <h2 class="dw-with-icon" id="thread-picker-heading"><AppIcon name="link"/>Add to thread</h2>
+    <h2 class="dw-with-icon" id={headingId}><AppIcon name={brief ? 'bookmark' : 'link'}/>{brief ? 'Save brief to thread' : 'Add to thread'}</h2>
     {#if !saved}<button type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon" bind:this={closeButton} disabled={saving} on:click={close}><AppIcon name="close" size={16}/>Close</button>{/if}
   </header>
   {#if saved}
-    <p role="status" class="dw-with-icon"><AppIcon name="check" size={16}/>Added to {saved.title}</p>
+    <p role="status" class="dw-with-icon"><AppIcon name="check" size={16}/>{saved.briefId ? 'Brief saved to' : 'Added to'} {saved.title}</p>
     <div class="actions">
-      <button type="button" class="dw-btn-primary" bind:this={openThreadButton} on:click={openSavedThread}>Open thread</button>
+      <button type="button" class="dw-btn-primary" bind:this={openThreadButton} on:click={openSavedThread}>{saved.briefId ? 'Open saved brief' : 'Open thread'}</button>
       <button type="button" class="dw-btn-secondary" on:click={close}>Done</button>
     </div>
   {:else}
-    {#if target?.title}<p class="selection dw-muted">{target.title}</p>{/if}
+    {#if target?.title && !brief}<p class="selection dw-muted">{target.title}</p>{/if}
     {#if error}
       <p class="dw-error" role="alert">{error}</p>
       {#if revision === undefined}<button type="button" class="dw-text-btn" disabled={!connected || Boolean(loading)} on:click={() => { error = ''; void loadThreads(); }}>Retry loading threads</button>{/if}
-    {:else if !connected}<p role="status" class="dw-muted">Reconnect to DictaWhisper to add to a thread.</p>
+    {:else if !connected}<p role="status" class="dw-muted">{brief ? 'Reconnect to DictaWhisper to save your brief.' : 'Reconnect to DictaWhisper to add to a thread.'}</p>
     {:else if loading && revision === undefined}<p role="status" class="dw-muted">Loading threads…</p>{/if}
     {#if revision !== undefined}
       <form on:submit|preventDefault={add}>
+        {#if brief}
+          <label>Brief title<input class="dw-input" bind:value={briefTitle} maxlength={JOURNAL_BRIEF_TITLE_LIMIT} required disabled={saving}/></label>
+          <fieldset class="brief-claims">
+            <legend>Findings to save</legend>
+            {#each brief.claims as claim, index}
+              <label>
+                <input type="checkbox" bind:group={selectedClaims} value={index} disabled={saving}/>
+                <span>{claim.text}<small class="dw-muted">{claim.sourceIds.length} {claim.sourceIds.length === 1 ? 'source' : 'sources'}</small></span>
+              </label>
+            {/each}
+          </fieldset>
+        {/if}
         {#if threads.length}
           <label>Thread
             <select class="dw-input dw-select" bind:this={selector} bind:value={chosen} disabled={saving}>
-              {#each threads as thread (thread.id)}<option value={thread.id}>{thread.title}</option>{/each}
+              {#each threads as thread (thread.id)}
+                <option value={thread.id}>{thread.title}{#if thread.briefCount}{#if thread.itemCount} · {thread.itemCount} {thread.itemCount === 1 ? 'item' : 'items'}{/if} · {thread.briefCount} {thread.briefCount === 1 ? 'brief' : 'briefs'}{/if}</option>
+              {/each}
               <option value="">New thread</option>
             </select>
           </label>
         {/if}
         {#if isNew}<label>New thread name<input class="dw-input" bind:this={titleInput} bind:value={title} maxlength={JOURNAL_THREAD_TITLE_LIMIT} required disabled={saving}/></label>{/if}
-        <button type="submit" class="dw-btn-primary dw-with-icon" disabled={!connected || saving || Boolean(loading) || (isNew && !title.trim())}><AppIcon name="link" size={16}/>{saving ? 'Adding…' : isNew ? 'Create thread and add' : 'Add to thread'}</button>
+        <button type="submit" class="dw-btn-primary dw-with-icon" disabled={!ready}><AppIcon name={brief ? 'bookmark' : 'link'} size={16}/>{brief ? (saving ? 'Saving…' : isNew ? 'Create thread and save' : 'Save brief') : (saving ? 'Adding…' : isNew ? 'Create thread and add' : 'Add to thread')}</button>
       </form>
     {/if}
   {/if}
@@ -150,5 +199,10 @@
   p { margin: 0 0 10px; overflow-wrap: anywhere; }
   label { display: grid; gap: 4px; min-width: 0; font-size: .875rem; margin: 0 0 12px; }
   select, input { width: 100%; min-width: 0; }
+  .brief-claims { margin: 0 0 12px; padding: 6px 0 0; border: 0; min-width: 0; }
+  .brief-claims legend { padding: 0; font-size: .875rem; font-weight: 600; }
+  .brief-claims label { grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; padding: 6px 0; margin: 0; overflow-wrap: anywhere; cursor: pointer; }
+  .brief-claims small { display: block; margin-top: 2px; }
+  .brief-claims input { width: auto; min-height: auto; margin: 3px 0 0; }
   @media (max-width: 959px), (pointer: coarse) { input, select, button { min-height: 44px; } }
 </style>

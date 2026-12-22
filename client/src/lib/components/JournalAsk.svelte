@@ -1,6 +1,8 @@
 <script>
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte';
+  import { JOURNAL_BRIEF_TITLE_LIMIT } from '../../../../src/shared/journalBrief.ts';
   import AppIcon from './AppIcon.svelte';
+  import ThreadPicker from './ThreadPicker.svelte';
   import { entryPresentation } from '../entryPresentation.js';
 
   export let scope;
@@ -25,9 +27,16 @@
   let failure;
   let stopped = false;
   let sourcesOpen = false;
+  let briefTarget = null;
+  let saveBriefButton;
+  let resumeAfterBrief = false;
 
   $: sourceById = new Map((answer?.sources || []).map((source, index) => [source.id, { ...source, number: index + 1 }]));
   $: previousAnswer = answer && (Boolean(generation) || Boolean(failure) || stopped || answerQuestion !== question.trim());
+  $: briefClaims = answer?.status === 'answered' ? answer.claims.flatMap(claim => {
+    const sourceIds = claim.sourceIds.filter(id => sourceById.has(id));
+    return sourceIds.length ? [{ text: claim.text, sourceIds }] : [];
+  }) : [];
 
   function dateLabel(source) {
     if (source.day) {
@@ -115,11 +124,24 @@
   }
 
   export function focusPanel() {
-    (answerHeading || questionInput)?.focus({ preventScroll: true });
+    const focus = resumeAfterBrief && !saveBriefButton?.disabled ? saveBriefButton : null;
+    resumeAfterBrief = false;
+    (focus || answerHeading || questionInput)?.focus({ preventScroll: true });
   }
 
   function openSource(source, play = false) {
     dispatch('source', { source, play });
+  }
+
+  function saveToThread(event) {
+    const title = answerQuestion.replace(/\s+/gu, ' ').trim().slice(0, JOURNAL_BRIEF_TITLE_LIMIT)
+      .replace(/[\uD800-\uDBFF]$/, '').trim() || 'Recording brief';
+    briefTarget = { trigger: event.currentTarget, brief: { title, claims: briefClaims, sources: answer.sources } };
+  }
+
+  function openBrief(event) {
+    resumeAfterBrief = true;
+    dispatch('openbrief', event.detail);
   }
 
   onMount(() => { void inspectDestination(); });
@@ -193,7 +215,14 @@
     {/if}
     {#if answer}
       <section class="ask-result" aria-label={previousAnswer ? 'Previous answer' : 'Answer'}>
-        <h3 bind:this={answerHeading} tabindex="-1">{previousAnswer ? 'Previous answer' : 'Answer'}</h3>
+        <div class="answer-title">
+          <h3 bind:this={answerHeading} tabindex="-1">{previousAnswer ? 'Previous answer' : 'Answer'}</h3>
+          {#if briefClaims.length}
+            <button type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon" bind:this={saveBriefButton} disabled={!connected || Boolean(generation)} on:click={saveToThread}>
+              <AppIcon name="bookmark" size={16}/>Save to thread
+            </button>
+          {/if}
+        </div>
         {#if previousAnswer}<p class="dw-muted evidence-count">{answerQuestion}</p>{/if}
         {#if answer.passageCount > 0}
           <p class="dw-muted evidence-count">Reviewed {answer.passageCount} {answer.passageCount === 1 ? 'passage' : 'passages'} from {answer.reviewedEntryCount} {answer.reviewedEntryCount === 1 ? 'recording' : 'recordings'}{scope.kind === 'results' && answer.entryCount > answer.reviewedEntryCount ? ` · ${answer.entryCount} matches in scope` : ''}{answer.narrowed && !scope.passages?.length ? ' · Limited passage coverage' : ''}</p>
@@ -236,6 +265,9 @@
   </div>
 </section>
 
+<ThreadPicker bind:target={briefTarget} {connected} headingId="ask-brief-picker-heading"
+  on:saved={event => dispatch('briefsaved', event.detail)} on:openthread={openBrief}/>
+
 <style>
   .ask-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--dw-border); border-radius: 8px; background: #121214; }
   .ask-pane.panel-hidden { display: none; }
@@ -252,6 +284,7 @@
   .ask-actions { margin-top: 8px; font-size: .85rem; }
   .ask-result { margin-top: 18px; border-top: 1px solid var(--dw-border); padding-top: 12px; line-height: 1.55; }
   .ask-result h3, .ask-result h4 { font-weight: 600; margin: 0; }
+  .answer-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
   .evidence-count { margin: 0 0 8px; font-size: .8125rem; }
   .claims, .ask-sources ol { display: grid; list-style: none; padding: 0; margin: 8px 0; gap: 12px; }
   .claims li > p { margin: 0 0 4px; }

@@ -4,12 +4,14 @@
   import { calendarDayLabel, MONTHS } from '../calendar.js';
   import { passagePlayLabel, requestJournalLinks } from '../journalLinks.js';
   import AppIcon from './AppIcon.svelte';
+  import ThreadBrief from './ThreadBrief.svelte';
   import ThreadChanges from './ThreadChanges.svelte';
 
   export let connected = false;
   export let hidden = false;
   export let threadId = '';
   export let threadsVersion = 0;
+  export let returnLabel = 'Back to entries';
 
   const dispatch = createEventDispatcher();
   let mounted = false;
@@ -19,6 +21,12 @@
   let sourceTrigger;
   let changesPanel;
   let changesOpen = false;
+  let briefPanel;
+  let briefTrigger;
+  let briefRequest;
+  let activeBriefId = '';
+  let briefEditing = false;
+  let briefSaving = false;
   let loading;
   let saving = false;
   let summaries = [];
@@ -32,11 +40,18 @@
   let message = '';
 
   $: if (mounted && connected && !hidden) synchronize(threadId, threadsVersion);
+  $: activeBrief = current?.briefs?.find(brief => brief.id === activeBriefId);
 
   function dateLabel(item) {
     if (item.day) return calendarDayLabel(item.day);
     if (item.month) return `${MONTHS[Number(item.month.slice(5, 7)) - 1]} ${item.month.slice(0, 4)} · day unknown`;
     return 'Recording date unknown';
+  }
+
+  function threadOptionLabel(thread) {
+    if (!thread.briefCount) return `${thread.title} · ${thread.itemCount}`;
+    const items = thread.itemCount ? `${thread.itemCount} ${thread.itemCount === 1 ? 'item' : 'items'} · ` : '';
+    return `${thread.title} · ${items}${thread.briefCount} ${thread.briefCount === 1 ? 'brief' : 'briefs'}`;
   }
 
   function synchronize(requested, _version) {
@@ -46,6 +61,9 @@
       sourceTrigger = null;
       editor = '';
       message = '';
+      changesOpen = false;
+      clearBrief();
+      briefRequest = requested.briefId ? requested : null;
     }
     void refresh(changed ? requested.id || requested : selectedId);
   }
@@ -62,9 +80,20 @@
       if (loading !== operation) return;
       summaries = data.threads;
       revision = data.revision;
-      selectedId = summaries.some(thread => thread.id === preferred) ? preferred : summaries[0]?.id || '';
+      const nextId = summaries.some(thread => thread.id === preferred) ? preferred : summaries[0]?.id || '';
+      if (nextId !== selectedId) {
+        if (briefEditing || briefSaving) {
+          error = 'This thread was deleted. Copy your draft before cancelling the edit, then refresh threads.';
+          return;
+        }
+        sourceTrigger = null;
+        clearBrief();
+      }
+      selectedId = nextId;
       if (!selectedId) {
         current = null;
+        if (briefRequest) error = 'This brief is no longer available in the thread.';
+        briefRequest = null;
         return;
       }
       const detail = await requestJournalLinks(`/notes/threads/open?${new URLSearchParams({ id: selectedId })}`, { signal: operation.signal });
@@ -72,6 +101,14 @@
         if (current?.id !== detail.thread.id) changesOpen = false;
         revision = detail.revision;
         current = detail.thread;
+        if (briefRequest) {
+          if (current.id === briefRequest.id && current.briefs?.some(brief => brief.id === briefRequest.briefId)) {
+            activeBriefId = briefRequest.briefId;
+          } else {
+            error = 'This brief is no longer available in the thread.';
+          }
+          briefRequest = null;
+        }
       }
     } catch (failure) {
       if (!operation.signal.aborted) error = failure.message;
@@ -85,9 +122,41 @@
     editor = '';
     message = '';
     sourceTrigger = null;
+    clearBrief();
+    briefRequest = null;
     await refresh(id);
     await tick();
     if (current?.id === id) timelineHeading?.focus({ preventScroll: true });
+  }
+
+  function clearBrief() {
+    activeBriefId = '';
+    briefTrigger = null;
+    briefEditing = false;
+    briefSaving = false;
+  }
+
+  function openBrief(event, id) {
+    briefTrigger = event.currentTarget;
+    sourceTrigger = null;
+    if (activeBriefId === id) briefPanel?.focusPanel();
+    else activeBriefId = id;
+  }
+
+  async function closeBrief() {
+    const trigger = briefTrigger || document.getElementById(`thread-brief-${activeBriefId}`);
+    sourceTrigger = null;
+    clearBrief();
+    await tick();
+    (trigger?.isConnected ? trigger : timelineHeading)?.focus({ preventScroll: true });
+  }
+
+  function applyBriefSave({ detail }) {
+    loading?.abort();
+    loading = null;
+    revision = detail.revision;
+    summaries = detail.threads;
+    current = detail.thread;
   }
 
   async function startEditing(action) {
@@ -110,6 +179,8 @@
       revision = result.revision;
       summaries = result.threads;
       if (payload.action === 'delete') {
+        clearBrief();
+        briefRequest = null;
         current = null;
         selectedId = '';
         message = 'Thread deleted.';
@@ -161,6 +232,7 @@
   export function focusPanel() {
     if (sourceTrigger?.isConnected && !sourceTrigger.disabled) sourceTrigger.focus({ preventScroll: true });
     else if (changesOpen && changesPanel) changesPanel.focusPanel();
+    else if (briefPanel) briefPanel.focusPanel();
     else heading?.focus({ preventScroll: true });
   }
 
@@ -177,9 +249,9 @@
 <section class="threads-pane" class:panel-hidden={hidden} aria-label="Threads">
   <header class="pane-heading">
     <h2 class="dw-with-icon" tabindex="-1" bind:this={heading}><AppIcon name="link"/>Threads</h2>
-    <button type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon" on:click={() => dispatch('close')}><AppIcon name="left" size={16}/>Back to entries</button>
+    <button type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon" disabled={briefEditing || briefSaving} on:click={() => dispatch('close')}><AppIcon name="left" size={16}/>{returnLabel}</button>
   </header>
-  <div class="threads-scroll" aria-busy={Boolean(loading || saving)}>
+  <div class="threads-scroll" aria-busy={Boolean(loading || saving || briefSaving)}>
     {#if !connected}<p class="dw-muted" role="status">Reconnecting to DictaWhisper…</p>{/if}
     {#if error && editor !== 'create' && editor !== 'rename'}<p role="alert" class="dw-error">{error}</p><button type="button" class="dw-text-btn" disabled={!connected || Boolean(loading || saving)} on:click={() => refresh()}>Refresh threads</button>{/if}
     {#if message}<p class="dw-muted" role="status">{message}</p>{/if}
@@ -188,12 +260,12 @@
       <div class="thread-toolbar">
         {#if summaries.length}
           <label>Thread
-            <select class="dw-input dw-select" value={selectedId} disabled={!connected || saving} on:change={event => selectThread(event.currentTarget.value)}>
-              {#each summaries as thread (thread.id)}<option value={thread.id}>{thread.title} · {thread.itemCount}</option>{/each}
+            <select class="dw-input dw-select" value={selectedId} disabled={!connected || saving || briefEditing || briefSaving} on:change={event => selectThread(event.currentTarget.value)}>
+              {#each summaries as thread (thread.id)}<option value={thread.id}>{threadOptionLabel(thread)}</option>{/each}
             </select>
           </label>
         {/if}
-        <button class="dw-btn-secondary dw-btn-compact" type="button" disabled={!connected || Boolean(loading || saving) || editor === 'create'} on:click={() => startEditing('create')}>New thread</button>
+        <button class="dw-btn-secondary dw-btn-compact" type="button" disabled={!connected || Boolean(loading || saving || briefEditing || briefSaving) || editor === 'create'} on:click={() => startEditing('create')}>New thread</button>
       </div>
     {/if}
     {#if editor === 'create' || editor === 'rename'}
@@ -214,24 +286,41 @@
           <h3 tabindex="-1" bind:this={timelineHeading}>{current.title}</h3>
           {#if !editor}
             <div class="actions">
-              <button type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon" aria-expanded={changesOpen} aria-controls={changesOpen ? 'thread-changes' : undefined} disabled={Boolean(loading || saving)} on:click={toggleChanges}><AppIcon name="sparkles" size={15}/>What changed?</button>
-              <button type="button" class="dw-text-btn dw-with-icon" disabled={!connected || Boolean(loading || saving)} on:click={() => startEditing('rename')}><AppIcon name="rename" size={15}/>Rename</button>
-              <button type="button" class="dw-text-btn dw-with-icon" disabled={!connected || Boolean(loading || saving)} on:click={() => startEditing('delete')}><AppIcon name="trash" size={15}/>Delete thread</button>
+              <button type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon" aria-expanded={changesOpen} aria-controls={changesOpen ? 'thread-changes' : undefined} disabled={Boolean(loading || saving || briefEditing || briefSaving)} on:click={toggleChanges}><AppIcon name="sparkles" size={15}/>What changed?</button>
+              <button type="button" class="dw-text-btn dw-with-icon" disabled={!connected || Boolean(loading || saving || briefEditing || briefSaving)} on:click={() => startEditing('rename')}><AppIcon name="rename" size={15}/>Rename</button>
+              <button type="button" class="dw-text-btn dw-with-icon" disabled={!connected || Boolean(loading || saving || briefEditing || briefSaving)} on:click={() => startEditing('delete')}><AppIcon name="trash" size={15}/>Delete thread</button>
             </div>
           {/if}
         </div>
         {#if changesOpen}
           <ThreadChanges bind:this={changesPanel} thread={current} {revision} {connected} {hidden} formatDate={dateLabel}
-            busy={Boolean(loading || saving)} on:source={openChangeSource} on:settings on:refresh={() => refresh()} />
+            busy={Boolean(loading || saving || briefEditing || briefSaving)} on:source={openChangeSource} on:settings on:refresh={() => refresh()} />
         {/if}
         {#if editor === 'delete'}
           <div class="thread-editor" role="group" aria-label="Confirm deletion">
-            <p>Delete this thread? Your recordings and saved moments stay in the library.</p>
+            <p>Delete this thread? {#if current.briefs?.length}Its saved briefs will be removed. {/if}Your recordings and saved moments stay in the library.</p>
             <div class="actions">
               <button type="button" class="dw-btn-secondary is-danger" disabled={!connected || saving || Boolean(loading)} on:click={() => mutate({ action: 'delete', threadId: current.id })}>Delete this thread</button>
               <button type="button" class="dw-btn-secondary" disabled={saving} on:click={() => { editor = ''; error = ''; }}>Cancel</button>
             </div>
           </div>
+        {/if}
+        {#if current.briefs?.length}
+          <section class="thread-briefs" aria-label="Saved briefs">
+            <h4>Saved briefs</h4>
+            <ul class="brief-list">
+              {#each current.briefs as brief (brief.id)}
+                <li><button id={`thread-brief-${brief.id}`} type="button" class="dw-btn-secondary dw-btn-compact dw-with-icon" aria-pressed={brief.id === activeBriefId} disabled={Boolean(editor || briefEditing || briefSaving)} on:click={event => openBrief(event, brief.id)}><AppIcon name="transcript" size={15}/>{brief.title}</button></li>
+              {/each}
+            </ul>
+            {#if activeBrief}
+              {#key activeBrief.id}
+                <ThreadBrief bind:this={briefPanel} {connected} {hidden} threadId={current.id} summary={activeBrief}
+                  busy={Boolean(loading || saving || editor)} bind:editing={briefEditing} bind:saving={briefSaving}
+                  on:saved={applyBriefSave} on:source={openChangeSource} on:close={closeBrief}/>
+              {/key}
+            {/if}
+          </section>
         {/if}
         {#if current.items.length}
           <ol>
@@ -254,12 +343,12 @@
                   {:else if item.file}
                     <button type="button" class="dw-btn-secondary dw-btn-compact" aria-label={`Open recording ${item.title}`} disabled={!connected} on:click={event => openRecording(event, item)}>Open recording</button>
                   {/if}
-                  <button type="button" class="dw-text-btn" aria-label={`Remove ${label} from this thread`} disabled={!connected || Boolean(loading || saving || editor)} on:click={() => mutate({ action: 'remove', threadId: current.id, itemId: item.id })}>Remove</button>
+                  <button type="button" class="dw-text-btn" aria-label={`Remove ${label} from this thread`} disabled={!connected || Boolean(loading || saving || editor || briefEditing || briefSaving)} on:click={() => mutate({ action: 'remove', threadId: current.id, itemId: item.id })}>Remove</button>
                 </div>
               </li>
             {/each}
           </ol>
-        {:else}<p class="dw-muted">Add a recording or a saved moment to start this thread.</p>{/if}
+        {:else if !current.briefs?.length}<p class="dw-muted">Add a recording or a saved moment to start this thread.</p>{/if}
       </section>
     {:else if !summaries.length && !loading && revision !== undefined && !editor && !error}
       <p class="dw-muted">Use Add to thread from a recording or saved moment to start a timeline.</p>
@@ -285,6 +374,11 @@
   .thread-editor { padding: 12px; margin: 10px 0; border: 1px solid var(--dw-border); border-radius: 8px; }
   .thread-editor .actions { margin-top: 8px; }
   .timeline-head { justify-content: space-between; }
+  .thread-briefs { margin: 14px 0; }
+  .brief-list { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 6px 0 0; }
+  .brief-list li { max-width: 100%; padding: 0; border: 0; }
+  .brief-list button { max-width: 100%; text-align: start; overflow-wrap: anywhere; }
+  .brief-list button[aria-pressed='true'] { color: var(--dw-accent); border-color: var(--dw-accent); }
   .timeline ol { list-style: none; margin: 10px 0 0; padding: 0; }
   .timeline li { padding: 10px 0; border-top: 1px solid var(--dw-border); }
   .item-heading { justify-content: space-between; }

@@ -896,10 +896,15 @@
       originFile: selectedFile, priorOverlay: overlay, trigger: event.currentTarget, returnToActions: actionsVisible,
     };
     if (event.detail?.threadId) {
-      threadId = { id: event.detail.threadId };
+      threadId = { id: event.detail.threadId, briefId: event.detail.briefId };
       threadsVersion += 1;
     }
     void showThreads();
+  }
+
+  function openSavedBrief({ detail }) {
+    threadSession = { originFile: selectedFile, priorOverlay: 'ask', returnToActions: false };
+    openThreads({ detail });
   }
 
   async function closeThreads() {
@@ -912,6 +917,7 @@
     await restoreOverlayOrigin(closed);
     if (closed.returnToActions) worklistSource = false;
     if (closed.priorOverlay === 'review' && reviewSession) return showReview();
+    if (closed.priorOverlay === 'ask' && askSession) return showAsk();
     await tick();
     const trigger = closed.trigger?.getClientRects?.().length ? closed.trigger : null;
     const shortcut = threadShortcut?.getClientRects().length ? threadShortcut : null;
@@ -920,7 +926,7 @@
 
   function openThreadSource({ detail: { source, play } }) {
     markSource('thread', source.file);
-    void openEntry({ file: source.file, reference: source.reference, tab: 'transcript', play }, { focus: true });
+    void openEntry({ file: source.file, reference: source.reference, audioOnly: source.audioOnly, tab: 'transcript', play }, { focus: true });
   }
 
   const returnActions = { thread: showThreads, review: showReview, answer: showAsk, related: backToRelated, maydos: closeDetail };
@@ -1743,6 +1749,7 @@
           <JournalAsk bind:this={askPanel} scope={askSession.scope} title={askSession.title} scopeDetails={askSession.scopeDetails}
             hidden={overlay !== 'ask'} {connected} canWiden={Boolean(askSession.dateScoped && askSession.key === searchKey)}
             on:close={closeAsk} on:source={openAskSource} on:review={reviewAskTranscript} on:widen={widenAnswerSearch} on:settings={() => dispatch('configurecleanup')}
+            on:briefsaved={() => threadsVersion += 1} on:openbrief={openSavedBrief}
           />
         {/key}
       {/if}
@@ -1753,6 +1760,7 @@
       {/if}
       {#if threadSession}
         <JournalThreads bind:this={threadsPanel} hidden={overlay !== 'threads'} {connected} {threadId} {threadsVersion}
+          returnLabel={threadSession.priorOverlay === 'ask' ? 'Back to answer' : threadSession.priorOverlay === 'review' ? 'Back to review' : undefined}
           on:close={closeThreads} on:source={openThreadSource} on:moment={event => openSavedMoment(event.detail, 'thread')}
           on:settings={() => dispatch('configurecleanup')} />
       {/if}
