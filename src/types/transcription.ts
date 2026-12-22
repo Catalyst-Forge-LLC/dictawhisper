@@ -66,6 +66,8 @@ export type TranscriptionDocument = {
   entryId?: string;
   followUp?: import('../shared/followUp.ts').FollowUpLink;
   savedMoments?: import('../shared/savedMomentState.ts').SavedMoment[];
+  transcriptCorrections?: import('../shared/transcriptCorrections.ts').TranscriptCorrection[];
+  transcriptCorrectionsRevision?: string;
   recordedDate?: string;
   recordedAt?: string;
   recordedAtSource?: string;

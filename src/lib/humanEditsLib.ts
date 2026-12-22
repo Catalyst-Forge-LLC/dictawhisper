@@ -7,6 +7,10 @@ export function preserveHumanEdits(output: TranscriptionDocument, initial: Trans
   }
   if (fresh.savedMoments === undefined) delete output.savedMoments;
   else output.savedMoments = fresh.savedMoments;
+  if (fresh.transcriptCorrections === undefined) delete output.transcriptCorrections;
+  else output.transcriptCorrections = fresh.transcriptCorrections;
+  if (fresh.transcriptCorrectionsRevision === undefined) delete output.transcriptCorrectionsRevision;
+  else output.transcriptCorrectionsRevision = fresh.transcriptCorrectionsRevision;
   if (fresh.followUp === undefined) delete output.followUp;
   else output.followUp = fresh.followUp;
   output.displayTitle = fresh.displayTitle;

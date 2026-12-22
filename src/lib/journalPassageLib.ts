@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { PlaybackCue, TranscriptionDocument } from '../types/transcription.ts';
 import type { PassageReference, PassageSource } from '../shared/passageReference.ts';
-import { MAX_PASSAGE_QUOTE, passagesForSource, sourceRevision } from './passageEvidenceLib.ts';
+import { MAX_PASSAGE_QUOTE, passagesForSource, readablePassageProjection, sourceRevision } from './passageEvidenceLib.ts';
 import { contentWords, flattenSegmentWords } from './alignLib.ts';
 
 export const PASSAGE_CHUNK_VERSION = 'cue-window-v2';
@@ -25,6 +25,7 @@ export function passageSourceFingerprint(json: TranscriptionDocument): string {
       cue?.text || '', cue?.start, cue?.end,
       ...(Array.isArray(cue?.words) ? cue.words.map(word => [word?.word, word?.start, word?.end]) : []),
     ]) : []),
+    ...(json.transcriptCorrections?.length ? [['transcript-corrections-v1', json.transcriptCorrections]] : []),
   ]));
 }
 
@@ -123,12 +124,17 @@ export function semanticChunksFor(json: TranscriptionDocument): SemanticChunk[] 
   if (!original.some(cue => typeof cue?.text === 'string' && cue.text.trim())) {
     return chunksForCues(passagesForSource(json, 'readable'), 'readable');
   }
-  if (json.cleanedTranscription && mostlyFragments(original)) {
-    const readable = passagesForSource(json, 'readable');
+  const useAlignedReadable = Boolean(json.cleanedTranscription) && mostlyFragments(original);
+  if (useAlignedReadable || json.transcriptCorrections?.length) {
+    const { passages: readable, corrections } = readablePassageProjection(json);
+    const indexes = useAlignedReadable ? alignedReadable(readable, json) : new Set<number>();
+    for (const correction of corrections) {
+      if (correction.state !== 'needs_review' && correction.cueIndex !== null) indexes.add(correction.cueIndex);
+    }
     // Give genuinely aligned paragraphs priority on a tie. Keep every Original
     // cue so cleanup cannot hide omitted or altered details.
     return [
-      ...chunksForCues(readable, 'readable', alignedReadable(readable, json)),
+      ...chunksForCues(readable, 'readable', indexes),
       ...chunksForCues(original, 'original'),
     ];
   }

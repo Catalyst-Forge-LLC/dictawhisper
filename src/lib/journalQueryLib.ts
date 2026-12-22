@@ -3,6 +3,7 @@ import path from 'path';
 import Fuse from 'fuse.js';
 import { isJournalReviewDay } from '../shared/journalReview.ts';
 import { isSkippedWatchPath } from './fileSettleLib.ts';
+import { readableSearchContent } from './passageEvidenceLib.ts';
 
 const PREVIEW_LIMIT = 200;
 const FUSE_OPTS = {
@@ -103,7 +104,7 @@ export function loadJournalNotes(roots: string[]): JournalNote[] {
       try {
         const json = JSON.parse(fs.readFileSync(full, 'utf8'));
         if (!looksLikeNote(json)) continue;
-        const cleaned = String(json.cleanedTranscription || '').trim();
+        const { readable: cleaned, pending } = readableSearchContent(json);
         const raw = String(json.text || '').trim();
         const source = cleaned || raw;
         const tags = Array.isArray(json.tags)
@@ -135,7 +136,7 @@ export function loadJournalNotes(roots: string[]): JournalNote[] {
           basename,
           tags,
           preview: previewOf(source),
-          searchBody: source,
+          searchBody: [source, ...pending].filter(Boolean).join('\n\n'),
           searchRaw: raw,
           cleaned,
           raw,

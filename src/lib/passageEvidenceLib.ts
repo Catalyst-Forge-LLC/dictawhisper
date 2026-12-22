@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { PlaybackCue, TranscriptionDocument } from '../types/transcription.ts';
 import {
-  displayedTranscriptPassages, type PassageReference, type PassageRevisions, type PassageSource,
+  displayedTranscriptPassages, transcriptCorrectionProjection, type PassageReference, type PassageRevisions, type PassageSource,
 } from '../shared/passageReference.ts';
 import { ensurePlaybackCues } from './alignLib.ts';
 import { findAudioForSidecar } from './audioLib.ts';
@@ -16,14 +16,30 @@ function hash(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
-export function passagesForSource(json: TranscriptionDocument, source: PassageSource): PlaybackCue[] {
-  if (source === 'original') return displayedTranscriptPassages(json, true);
-  if (!String(json.cleanedTranscription || '').trim()) return [];
+export function readablePassageProjection(json: TranscriptionDocument) {
   // /note regenerates word alignment before the reader displays a saved entry.
-  // Use the same alignment here without modifying the sidecar during search.
+  // Align the model text before projecting corrections, without rewriting a sidecar in search.
   const aligned = { ...json };
   ensurePlaybackCues(aligned);
-  return displayedTranscriptPassages(aligned);
+  return transcriptCorrectionProjection(aligned);
+}
+
+export function passagesForSource(json: TranscriptionDocument, source: PassageSource): PlaybackCue[] {
+  if (source === 'original') return displayedTranscriptPassages(json, true);
+  if (!String(json.cleanedTranscription || '').trim() && !json.transcriptCorrections?.length) return [];
+  return readablePassageProjection(json).passages;
+}
+
+export function readableSearchContent(json: TranscriptionDocument): { readable: string; pending: string[] } {
+  const cleaned = String(json.cleanedTranscription || '').trim();
+  if (!json.transcriptCorrections?.length) return { readable: cleaned, pending: [] };
+  const projection = readablePassageProjection(json);
+  const review = new Set(projection.corrections.filter(row => row.state === 'needs_review').map(row => row.id));
+  const pending = json.transcriptCorrections.filter(row => row && review.has(row.id)).map(row => row.after.trim()).filter(Boolean);
+  const readable = projection.corrections.some(row => row.state !== 'needs_review')
+    ? projection.passages.map(passage => typeof passage.text === 'string' ? passage.text.trim() : '').filter(Boolean).join('\n\n')
+    : cleaned;
+  return { readable, pending };
 }
 
 function timingValue(value: unknown): number | null {

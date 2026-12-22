@@ -25,7 +25,7 @@ import { applyCleanupProvenance, dictawhisperVersion } from './cleanupProvenance
 import { dropSidecar, indexSidecar, notesIndexReload } from './journalService.ts';
 import {getJournalIndex} from './journalIndexLib.ts';
 import { isMayDoStatus, mayDoCandidateSchema, mayDoSourceHash, mayDoSourceText, mayDoSummary, mergeMayDos, validMayDos, MAY_DO_VERSION } from './mayDoLib.ts';
-import { displayedTranscriptPassages } from '../shared/passageReference.ts';
+import { displayedTranscriptPassages, transcriptCorrectionProjection } from '../shared/passageReference.ts';
 
 export const transcriptions: Record<string, any> = {};
 
@@ -59,7 +59,10 @@ const PREVIEW_LIMIT = 200;
 export function summarizeTranscription(jsonFile: string, json: any = transcriptions[jsonFile]) {
   const cleaned = String(json?.cleanedTranscription || '').trim();
   const raw = String(json?.text || '').trim();
-  const source = cleaned || raw;
+  const corrected = json?.transcriptCorrections?.length
+    ? transcriptCorrectionProjection(json).passages.map(cue => cue.text).join(' ')
+    : '';
+  const source = corrected || cleaned || raw;
   const compact = source.replace(/\s+/g, ' ').trim();
   const preview = json?.audioError && !compact
     ? '[unreadable audio]'

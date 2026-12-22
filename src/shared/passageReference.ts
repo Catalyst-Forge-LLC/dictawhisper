@@ -1,5 +1,6 @@
 import { readableParagraphs } from './readableParagraphs.ts';
 import type { PlaybackCue, TranscriptionDocument } from '../types/transcription.ts';
+import { projectTranscriptCorrections } from './transcriptCorrections.ts';
 
 export type PassageSource = 'original' | 'readable';
 
@@ -22,6 +23,7 @@ export type PassageReference = {
 export type SearchEvidence =
   | { kind: 'passage'; reference: PassageReference; match?: 'meaning' }
   | { kind: 'passage'; reference: PassageReference; match: 'my-words'; highlights: Array<{ from: number; to: number }> }
+  | { kind: 'correction'; quote: string }
   | { kind: 'title' | 'filename' | 'tags' | 'distributed' };
 
 export type PassageRevisions = {
@@ -30,8 +32,7 @@ export type PassageRevisions = {
   audioRevision: string | null;
 };
 
-/** The server and reader use the same passage breaks and ordinals. */
-export function displayedTranscriptPassages(json: TranscriptionDocument | null | undefined, original = false): PlaybackCue[] {
+function modelTranscriptPassages(json: TranscriptionDocument | null | undefined, original = false): PlaybackCue[] {
   const cleaned = String(json?.cleanedTranscription || '').trim();
   if (original || !cleaned) {
     if (Array.isArray(json?.segments) && json.segments.length) return json.segments;
@@ -50,4 +51,14 @@ export function displayedTranscriptPassages(json: TranscriptionDocument | null |
     });
   }
   return readableParagraphs(cleaned).map(text => ({ text, start: null, end: null }));
+}
+
+/** The human overlay is applied after paragraph layout and playback alignment. */
+export function transcriptCorrectionProjection(json: TranscriptionDocument | null | undefined) {
+  return projectTranscriptCorrections(modelTranscriptPassages(json), json?.transcriptCorrections);
+}
+
+/** The server and reader use the same passage breaks and ordinals. */
+export function displayedTranscriptPassages(json: TranscriptionDocument | null | undefined, original = false): PlaybackCue[] {
+  return original ? modelTranscriptPassages(json, true) : transcriptCorrectionProjection(json).passages;
 }

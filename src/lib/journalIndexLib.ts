@@ -11,7 +11,7 @@ import type { MayDoHandoffChange } from '../shared/mayDoHandoffHistory.ts';
 import { readableParagraphs } from '../shared/readableParagraphs.ts';
 import type { PassageSource, SearchEvidence } from '../shared/passageReference.ts';
 import type { MayDoStatus, TranscriptionDocument } from '../types/transcription.ts';
-import { audioRevisionFor, MAX_PASSAGE_QUOTE, passageQuoteRange, passagesForSource, referenceForPassage, resolvePassageReference } from './passageEvidenceLib.ts';
+import { audioRevisionFor, MAX_PASSAGE_QUOTE, passageQuoteRange, passagesForSource, readableSearchContent, referenceForPassage, resolvePassageReference } from './passageEvidenceLib.ts';
 import { validSavedMoments } from '../shared/savedMomentState.ts';
 import { PASSAGE_CHUNK_VERSION, passageSourceFingerprint, semanticChunksFor, type PassageLocator } from './journalPassageLib.ts';
 import { resolveAllowedPath } from './pathAllowLib.ts';
@@ -1138,7 +1138,7 @@ export class JournalIndex {
         throw new EntryCursorError('cursor_expired');
       }
       const lexical = snapshot.lexicalFiles.has(hit.jsonFile) ? evidenceFor(hit) : undefined;
-      if (lexical?.kind === 'passage') return attachEvidence(hit, lexical);
+      if (lexical?.kind === 'passage' || lexical?.kind === 'correction') return attachEvidence(hit, lexical);
       const reference = locator && this.currentSemanticReference(hit, locator);
       if (reference) return attachEvidence(hit, { kind: 'passage', match: 'meaning', reference });
       return lexical ? attachEvidence(hit, lexical) : hit;
@@ -1462,7 +1462,8 @@ export function readSidecarRow(jsonFile: string): (NoteRow & { passage_hash: str
   }
   const cleaned = String(json.cleanedTranscription || '').trim();
   const raw = String(json.text || '').trim();
-  const source = cleaned || raw;
+  const { readable, pending } = readableSearchContent(json as TranscriptionDocument);
+  const source = readable || raw;
   const audioError = json.audioError ? String(json.audioError) : null;
   const moments = validSavedMoments(json.savedMoments).filter((row) => row.reference.entryId === json.entryId);
   if (!source && !audioError && !Array.isArray(json.segments) && !moments.length) return null;
@@ -1478,7 +1479,8 @@ export function readSidecarRow(jsonFile: string): (NoteRow & { passage_hash: str
   const basename = path.basename(resolved);
   const day = typeof json.recordedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(json.recordedDate) ? json.recordedDate : dayOf(resolved, basename.replace(/\.json$/i, ''), mtimeMs);
   const starred = json.starred === true || json.starred === 1 ? 1 : 0;
-  const textHash = createHash('sha1').update(`${cleaned}\0${raw}\0${tags.join(',')}\0${starred}`).digest('hex');
+  const indexedReadable = [readable, ...pending].filter(Boolean).join('\n\n');
+  const textHash = createHash('sha1').update(`${indexedReadable}\0${raw}\0${tags.join(',')}\0${starred}`).digest('hex');
   return {
     entry_id: String(json.entryId || ''),
     json_file: resolved,
@@ -1501,7 +1503,7 @@ export function readSidecarRow(jsonFile: string): (NoteRow & { passage_hash: str
     mtime_ms: mtimeMs,
     text_hash: textHash,
     passage_hash: passageSourceFingerprint(json as TranscriptionDocument),
-    body: cleaned || raw,
+    body: pending.length ? [source, ...pending].filter(Boolean).join('\n\n') : source,
     raw,
   };
 }
@@ -1669,7 +1671,7 @@ function lexicalEvidenceFinder(plan: LexicalQueryPlan, filenameFallback = false)
       for (const source of ['readable', 'original'] satisfies PassageSource[]) {
         // Avoid regenerating a long recording's alignment when Readable
         // does not contain the query's terms.
-        if (source === 'readable' && !lexicalSpan(String(json.cleanedTranscription || ''), groups)) continue;
+        if (source === 'readable' && !json.transcriptCorrections?.length && !lexicalSpan(String(json.cleanedTranscription || ''), groups)) continue;
         const passages = passagesForSource(json, source);
         for (let cueIndex = 0; cueIndex < passages.length; cueIndex += 1) {
           const text = passages[cueIndex]?.text;
@@ -1683,6 +1685,15 @@ function lexicalEvidenceFinder(plan: LexicalQueryPlan, filenameFallback = false)
             if (vocabulary) return { kind: 'passage', reference, match: 'my-words', highlights: highlightRanges(span, reference.from) };
             return { kind: 'passage', reference };
           }
+        }
+      }
+      // A retained edit can be found for review without claiming a current cue or time.
+      if (json.transcriptCorrections?.length) {
+        for (const text of readableSearchContent(json).pending) {
+          const span = lexicalSpan(text, groups);
+          if (!span || span.end - span.start > MAX_PASSAGE_QUOTE) continue;
+          const { from, to } = passageQuoteRange(text, span.start, span.end);
+          return { kind: 'correction', quote: text.slice(from, to) };
         }
       }
     } catch {
@@ -1702,6 +1713,7 @@ function attachEvidence(hit: IndexSearchHit, evidence: SearchEvidence): IndexSea
     const isDefault = hit.hasCleaned ? reference.source === 'readable' : reference.source === 'original';
     return { ...hit, evidence, snippet: reference.quote, cue: isDefault ? reference.cueIndex : null };
   }
+  if (evidence.kind === 'correction') return { ...hit, evidence, snippet: evidence.quote, cue: null };
   return { ...hit, evidence, snippet: undefined, cue: null };
 }
 
