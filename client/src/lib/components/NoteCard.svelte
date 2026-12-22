@@ -7,6 +7,7 @@
   import AudioImprovementDialog from './AudioImprovementDialog.svelte';
   import CleanupPreviewDialog from './CleanupPreviewDialog.svelte';
   import PassageCorrectionEditor from './PassageCorrectionEditor.svelte';
+  import CorrectionReviewPanel from './CorrectionReviewPanel.svelte';
   import RecordingChapters from './RecordingChapters.svelte';
   import RelatedRecordings from './RelatedRecordings.svelte';
   import { audioReviews } from '../audioReviewState.js';
@@ -34,6 +35,7 @@
   export let passageRequest = null;
   export let saveMoment = null;
   export let refreshTranscript = null;
+  export let reviewCorrectionRequest = null;
   export let askEnabled = false;
 
   const dispatch = createEventDispatcher();
@@ -57,6 +59,9 @@
   let correctionConflict = false;
   let correctionUndo = null;
   let correctionReview;
+  let reviewingCorrection = null;
+  let correctionReviewTrigger = null;
+  let handledCorrectionRequest;
   let resumeAt = null;
   let playAttempt = 0;
   let copiedSegment = '';
@@ -192,8 +197,16 @@
   $: savedCorrections = Array.isArray(transcription.transcriptionJson?.transcriptCorrections) ? transcription.transcriptionJson.transcriptCorrections : [];
   $: correctionStates = savedCorrections.length ? transcriptCorrectionProjection(transcription.transcriptionJson).corrections : [];
   $: correctionsToReview = savedCorrections.filter(edit => correctionStates.some(state => state.id === edit.id && state.state === 'needs_review'));
+  $: readableReviewPassages = reviewingCorrection ? transcriptPassages(transcription.transcriptionJson) : [];
+  $: originalReviewPassages = reviewingCorrection ? transcriptPassages(transcription.transcriptionJson, true) : [];
   $: correctedPassages = new Set(correctionStates.filter(state => state.cueIndex !== null && state.state !== 'needs_review').map(state => state.cueIndex));
   $: correctionRevision = transcription.transcriptionJson?.transcriptCorrectionsRevision || '';
+  $: if (expanded && detailTab === 'transcript' && transcription.passageContext?.readable && reviewCorrectionRequest
+    && reviewCorrectionRequest.requestId !== handledCorrectionRequest && !correctionEditor && !correctionSaving && !reviewingCorrection) {
+    handledCorrectionRequest = reviewCorrectionRequest.requestId;
+    const pendingCorrection = correctionsToReview.find(edit => edit.id === reviewCorrectionRequest.id);
+    if (pendingCorrection) beginCorrectionReview(pendingCorrection);
+  }
   $: hasReadable = Boolean(cleaned || (savedCorrections.length && transcription.passageContext?.readable));
   $: original = correctionEditor ? correctionEditor.source === 'original' : !hasReadable || showRaw;
   $: correctionStale = Boolean(correctionEditor && (correctionConflict
@@ -211,11 +224,42 @@
     dispatch('retry', transcription.jsonFile);
   }
 
+  function beginCorrectionReview(edit, trigger = null) {
+    if (correctionEditor || correctionSaving || reviewingCorrection) return;
+    correctionReviewTrigger = trigger;
+    correctionNotice = ''; correctionError = ''; followAudio = false;
+    reviewingCorrection = edit;
+  }
+
+  async function closeCorrectionReview() {
+    const trigger = correctionReviewTrigger;
+    reviewingCorrection = null; correctionReviewTrigger = null;
+    await tick();
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    else if (correctionReview) {
+      correctionReview.open = true;
+      correctionReview.querySelector('summary')?.focus();
+    } else card?.querySelector('.reader-controls .dw-segmented .is-on')?.focus();
+  }
+
+  async function reappliedCorrection(data) {
+    const result = data.corrections?.find(row => row.id === data.correction.id);
+    reviewingCorrection = null; correctionReviewTrigger = null;
+    correctionNotice = 'Correction reapplied in Readable.';
+    sourceNotice = '';
+    correctionUndo = data.canUndoReapply ? { id: data.correction.id, revision: data.revision, operation: 'reapply' } : null;
+    dispatch('correctionchanged', data.note);
+    dispatch('raw', { jsonFile: transcription.jsonFile, show: false });
+    await tick();
+    if (Number.isInteger(result?.cueIndex)) focusCorrection(result.cueIndex);
+    else card?.querySelector('.reader-controls .dw-segmented .is-on')?.focus();
+  }
+
   async function beginCorrection(event, cueIndex) {
     const cue = passages[cueIndex];
     const initial = String(cue?.text || '').trim();
     const transcriptRevision = transcription.passageContext?.[activeSource];
-    if (!connected || busy || correctionEditor || correctionSaving || !transcriptRevision || !initial || initial.length > MAX_TRANSCRIPT_CORRECTION_TEXT) return;
+    if (!connected || busy || correctionEditor || reviewingCorrection || correctionSaving || !transcriptRevision || !initial || initial.length > MAX_TRANSCRIPT_CORRECTION_TEXT) return;
     correctionError = ''; correctionNotice = ''; correctionConflict = false;
     followAudio = false;
     correctionEditor = { cueIndex, initial, start: cueHasTime(cue) ? cue.start : null, source: activeSource,
@@ -276,19 +320,23 @@
   }
 
   async function removeCorrection(edit, undo = false) {
-    if (!edit || !connected || busy || correctionSaving || correctionEditor) return;
+    if (!edit || !connected || busy || correctionSaving || correctionEditor || reviewingCorrection) return;
     correctionSaving = true; correctionError = '';
     try {
-      const data = await requestJournalLinks('/notes/transcript-corrections/remove', {
+      const undoReapply = undo && edit.operation === 'reapply';
+      const data = await requestJournalLinks(undoReapply ? '/notes/transcript-corrections/undo-reapply' : '/notes/transcript-corrections/remove', {
         body: { file: transcription.jsonFile, id: edit.id, expectedRevision: undo ? edit.revision : correctionRevision },
       });
       if (!data?.note?.jsonFile) throw new Error('DictaWhisper did not confirm removal. Try again.');
       if (correctionUndo?.id === edit.id) correctionUndo = null;
-      correctionNotice = undo ? 'Correction undone.' : 'Saved correction removed.';
+      correctionNotice = undoReapply ? 'Correction returned to review.' : undo ? 'Correction undone.' : 'Saved correction removed.';
       dispatch('correctionchanged', data.note);
       if (undo && edit.source === 'original') dispatch('raw', { jsonFile: transcription.jsonFile, show: true });
       await tick();
-      if (undo) focusCorrection(edit.cueIndex);
+      if (undoReapply && correctionReview) {
+        correctionReview.open = true;
+        correctionReview.querySelector('summary')?.focus();
+      } else if (undo) focusCorrection(edit.cueIndex);
       else if (correctionReview) correctionReview.querySelector('summary')?.focus({ preventScroll: true });
       else card?.querySelector('.reader-controls .dw-segmented .is-on')?.focus({ preventScroll: true });
     } catch (error) { correctionFailure(error); }
@@ -398,6 +446,7 @@
       keyboard: event.detail === 0,
       tab,
       reference: tab ? undefined : resultReference || undefined,
+      correctionId: !tab && resultEvidence?.kind === 'correction' ? resultEvidence.correctionId : undefined,
     });
   }
   function playResult(event) {
@@ -817,7 +866,7 @@
         <div class="correction-feedback">
           {#if correctionError}<p class="dw-error" role="alert">{correctionError}</p>{:else}<p role="status">{correctionNotice}</p>{/if}
           {#if correctionUndo && correctionUndo.revision === correctionRevision}
-            <button type="button" class="dw-text-btn dw-with-icon" disabled={!connected || busy || correctionSaving || Boolean(correctionEditor)} on:click={() => removeCorrection(correctionUndo, true)}><AppIcon name="undo" size={16}/>Undo correction</button>
+            <button type="button" class="dw-text-btn dw-with-icon" disabled={!connected || busy || correctionSaving || Boolean(correctionEditor || reviewingCorrection)} on:click={() => removeCorrection(correctionUndo, true)}><AppIcon name="undo" size={16}/>{correctionUndo.operation === 'reapply' ? 'Undo reapply' : 'Undo correction'}</button>
           {/if}
         </div>
       {/if}
@@ -839,6 +888,16 @@
       {#if titleEditing}<form class="title-editor" on:submit|preventDefault={renameTitle}><label>Display title<input class="dw-input" maxlength="160" bind:this={titleInput} bind:value={titleDraft} placeholder={presentation.title} /></label><button class="dw-btn-secondary dw-btn-compact" disabled={titleSaving}>Save title</button><button type="button" class="dw-text-btn" on:click={() => titleEditing = false}>Cancel</button><p class="dw-muted">Leave blank to use the filename title. Files keep their names.</p>{#if titleError}<p class="dw-error" role="alert">{titleError}</p>{/if}</form>{/if}
       {#if findOpen && detailTab !== 'related'}<div class="find-bar"><label>Find in entry<input class="dw-input" bind:this={findInput} bind:value={findQuery} on:input={() => matchCursor = -1} on:keydown={event => { if (event.key === 'Enter') stepMatch(event.shiftKey ? -1 : 1); if (event.key === 'Escape') { findOpen = false; findButton?.focus(); } }} /></label><span role="status">{findMatches.length ? (matchCursor < 0 ? `${findMatches.length} matches` : `${matchCursor + 1} of ${findMatches.length} matches`) : '0 matches'}</span><button disabled={!findMatches.length} on:click={() => stepMatch(-1)}>Previous match</button><button disabled={!findMatches.length} on:click={() => stepMatch(1)}>Next match</button><button on:click={() => { findOpen = false; findButton?.focus(); }}>Close find</button></div>{/if}
       </div>
+
+      {#if reviewingCorrection}
+        <div hidden={detailTab !== 'transcript'}>
+          <CorrectionReviewPanel edit={reviewingCorrection} file={transcription.jsonFile} passages={readableReviewPassages} originalPassages={originalReviewPassages}
+            transcriptRevision={transcription.passageContext?.readable} audioRevision={transcription.passageContext?.audioRevision}
+            {correctionRevision} pending={correctionsToReview.some(edit => edit.id === reviewingCorrection.id)} {connected} unavailable={busy}
+            {formatTime} play={(event, cue) => { followAudio = false; playCue(event, cue); }}
+            refresh={refreshTranscript} applied={reappliedCorrection} close={closeCorrectionReview}/>
+        </div>
+      {/if}
 
       {#if detailTab === 'transcript'}<TranscriptionQuality quality={transcription.transcriptionJson?.transcriptionQuality} segments={transcription.transcriptionJson?.segments || []} audio={audioElement} improve={openAudioReview} on:listen={() => { followAudio = false; pendingSeek = null; audioRestored = true; }}/>{/if}
       {#if detailTab === 'maydos'}
@@ -903,13 +962,14 @@
       {#if correctionsToReview.length}
         <details class="correction-review" bind:this={correctionReview}>
           <summary>{correctionsToReview.length} saved {correctionsToReview.length === 1 ? 'correction needs' : 'corrections need'} review</summary>
-          <p>Find the current passage and correct it there. Your earlier wording is saved below.</p>
           <ul>
             {#each correctionsToReview as edit (edit.id)}
               <li>
-                {#if edit.before}<p class="dw-muted">Earlier wording <q>{edit.before}</q></p>{/if}
-                <p>Saved correction <q>{edit.after}</q></p>
-                <button type="button" class="dw-text-btn" disabled={!connected || busy || correctionSaving || Boolean(correctionEditor)} on:click={() => removeCorrection(edit)}>Remove saved correction</button>
+                <p>{edit.after ? 'Saved correction' : 'Saved removal'} <q>{edit.after || edit.before}</q></p>
+                <div class="correction-review-actions">
+                  <button type="button" class="dw-btn-secondary dw-btn-compact" disabled={correctionSaving || Boolean(correctionEditor || reviewingCorrection)} on:click={event => beginCorrectionReview(edit, event.currentTarget)}>Review correction</button>
+                  <button type="button" class="dw-text-btn" disabled={!connected || busy || correctionSaving || Boolean(correctionEditor || reviewingCorrection)} on:click={() => removeCorrection(edit)}>Remove saved correction</button>
+                </div>
               </li>
             {/each}
           </ul>
@@ -941,7 +1001,7 @@
             {/if}
           </div>
           {#if canCorrect}
-            <button type="button" class="segment-copy segment-edit" hidden={editing} aria-label={`Correct passage ${index + 1}`} title="Correct passage" disabled={!connected || busy || correctionSaving || Boolean(correctionEditor)} on:click={event => beginCorrection(event, index)}><AppIcon name="rename" size={16}/></button>
+            <button type="button" class="segment-copy segment-edit" hidden={editing} aria-label={`Correct passage ${index + 1}`} title="Correct passage" disabled={!connected || busy || correctionSaving || Boolean(correctionEditor || reviewingCorrection)} on:click={event => beginCorrection(event, index)}><AppIcon name="rename" size={16}/></button>
           {/if}
           {#if !editing && saveMoment && String(cue.text || '').trim()}
             {#if sourceMatch}
@@ -995,6 +1055,7 @@
   .correction-review ul { list-style: none; padding: 0; margin: 0; }
   .correction-review li { padding-block: 6px; border-top: 1px solid var(--dw-border); }
   .correction-review q { white-space: pre-wrap; }
+  .correction-review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
   .correction-label { color: var(--dw-accent-bright); font-size: .73rem; }
   .cue-row { position: relative; padding-right: 76px; min-height: 44px; }
   .passage-select { position: absolute; right: 36px; top: 0.35rem; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; opacity: 0; cursor: pointer; border-radius: 6px; }

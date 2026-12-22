@@ -109,6 +109,8 @@
   let moreRequest = 0;
   let landCue = null;
   let selectedPassage = null;
+  let reviewCorrectionRequest = null;
+  let correctionReviewSequence = 0;
   let passageRequest = null;
   let selectedMoment = null;
   let askSession = null;
@@ -1037,6 +1039,7 @@
     const jsonFile = intent.file;
     const hit = kind === 'none' ? null : remoteHits?.find(note => note.jsonFile === jsonFile);
     const reference = intent.reference ?? (!intent.tab && !intent.moment && hit?.evidence?.kind === 'passage' ? hit.evidence.reference : null);
+    const correctionId = intent.correctionId ?? (!intent.tab && !intent.moment && hit?.evidence?.kind === 'correction' ? hit.evidence.correctionId : null);
     const jump = Boolean(reference || intent.audioOnly);
     focus = !keepFocus && (focus || Boolean(intent.keyboard) || Boolean(compactMedia?.matches));
     if (!jsonFile) return;
@@ -1050,6 +1053,11 @@
         writeInboxUrl();
       }
       if (intent.tab) onReaderTab({ detail: { tab: intent.tab } });
+      if (correctionId) {
+        onReaderTab({ detail: { tab: 'transcript' } });
+        reviewCorrectionRequest = { id: correctionId, requestId: ++correctionReviewSequence };
+        return;
+      }
       if (focus || closedOverlay) {
         await tick();
         detailHeading?.focus({ preventScroll: true });
@@ -1071,11 +1079,12 @@
     returnFocusPlay = Boolean(intent.returnFocusPlay ?? intent.play);
     returnMoment = intent.momentOrigin || null;
     selectedPassage = reference;
+    reviewCorrectionRequest = null;
     selectedMoment = intent.moment || null;
     passageRequest = null;
     if (reference) showRaw = { ...showRaw, [jsonFile]: reference.source === 'original' };
     const targetReader = { ...session.reader(jsonFile) };
-    if (jump || intent.moment || hit?.evidence?.kind === 'correction') targetReader.tab = 'transcript';
+    if (jump || intent.moment || correctionId) targetReader.tab = 'transcript';
     else if (intent.tab) targetReader.tab = intent.tab;
     else if (kind !== 'none' && libraryView === 'maydos') targetReader.tab = 'maydos';
     readerState = targetReader; restoringReader = true;
@@ -1108,6 +1117,7 @@
       await hydrateNote(jsonFile);
       if (request !== detailRequest || selectedFile !== jsonFile) return;
       if (jump) passageRequest = { reference, audioOnly: intent.audioOnly, play: Boolean(intent.play), focus, requestId: request };
+      if (correctionId) reviewCorrectionRequest = { id: correctionId, requestId: ++correctionReviewSequence };
     } catch (error) {
       if (request === detailRequest) detailError = error.message || String(error);
     } finally {
@@ -1147,7 +1157,7 @@
     const play = returnFocusPlay;
     const momentOrigin = returnMoment;
     detailRequest += 1; restoringReader = false; selectedFile = ''; detailLoading = false; detailError = ''; landCue = null;
-    selectedPassage = null; passageRequest = null; selectedMoment = null;
+    selectedPassage = null; passageRequest = null; selectedMoment = null; reviewCorrectionRequest = null;
     returnFocusPlay = false; returnMoment = null;
     writeInboxUrl('push');
     if (returnToWorklist) await focusMayDoWorklist();
@@ -1700,7 +1710,7 @@
               {#if selectedNote.transcriptionJson?._pending && selectedActivity}<PendingEntry item={selectedActivity} savedTime={readerState.time} on:time={event=>onAudioTime(selectedNote,event.detail)} />
               {:else}{#key selectedFile}
                 <NoteCard transcription={selectedNote} variant="detail" activityItem={selectedActivity} expanded={true} selected={true} query={searchQuery} {selectedTags} showRaw={Boolean(showRaw[selectedFile])} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} detailTab={readerState.tab} savedTime={readerState.time} on:tab={onReaderTab} saveDisplayTitle={saveTitle} {landCue} {passageRequest} {saveMoment} {connected} saveMayDoStatus={setMayDoStatus} extractMayDos={extractNoteMayDos} on:configurecleanup={() => dispatch('configurecleanup')} askEnabled={connected} on:ask={askRecording}
-            refreshTranscript={() => hydrateNote(selectedFile)} on:correctionchanged={correctionChanged}
+            refreshTranscript={() => hydrateNote(selectedFile)} {reviewCorrectionRequest} on:correctionchanged={correctionChanged}
                               on:toggle={(event) => openEntry(event.detail)}
             on:chapterpassage={event => openEntry(event.detail, { focus: true })}
             on:source={openRelatedSource}

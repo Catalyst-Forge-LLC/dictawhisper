@@ -443,12 +443,14 @@ app.post('/note', (req, res) => {
 if (correctionFixture) {
   app.post('/__fixture/correction-cleanup', (req, res) => {
     const mode = req.body.mode;
-    if (!['reflow', 'paraphrase'].includes(mode)) return res.sendStatus(400);
+    if (!['reflow', 'paraphrase', 'review'].includes(mode)) return res.sendStatus(400);
     const file = [...notes.keys()].find(name => name.endsWith('Fixture 191.json'));
     const json = JSON.parse(fs.readFileSync(file, 'utf8'));
-    json.cleanedTranscription = mode === 'reflow'
-      ? 'Order the coper mounting bracket from the supplier after checking the garage shelf.'
-      : 'Ask the store for the hardware after inspecting the garage.';
+    json.cleanedTranscription = {
+      reflow: 'Order the coper mounting bracket from the supplier after checking the garage shelf.',
+      paraphrase: 'Ask the store for the hardware after inspecting the garage.',
+      review: 'I checked the garage shelf.\n\nOrder the mounting plate from the supplier.',
+    }[mode];
     fs.writeFileSync(file, JSON.stringify(json));
     emitTranscription(null, file);
     res.json({ ok: true });
