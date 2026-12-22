@@ -1,4 +1,5 @@
 import type { PassageReference } from './passageReference.ts';
+import type { JournalBriefSummary } from './journalBrief.ts';
 
 export const JOURNAL_THREAD_TITLE_LIMIT = 100;
 
@@ -12,6 +13,7 @@ export type JournalThreadSummary = {
   id: string;
   title: string;
   itemCount: number;
+  briefCount?: number;
   updatedAt: string;
 };
 
@@ -41,7 +43,7 @@ export type JournalThreadItem = {
   reason?: string;
 };
 
-export type JournalThread = JournalThreadSummary & { items: JournalThreadItem[] };
+export type JournalThread = JournalThreadSummary & { items: JournalThreadItem[]; briefs: JournalBriefSummary[] };
 export type JournalThreadList = { revision: string; threads: JournalThreadSummary[] };
 export type JournalThreadDetail = { revision: string; thread: JournalThread };
-export type JournalThreadChangeResult = JournalThreadList & { thread?: JournalThread };
+export type JournalThreadChangeResult = JournalThreadList & { thread?: JournalThread; briefId?: string };

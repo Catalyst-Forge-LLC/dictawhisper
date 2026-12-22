@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { config } from '../config.ts';
+import type { JournalBriefDetail } from '../shared/journalBrief.ts';
 import { isJournalReviewDay } from '../shared/journalReview.ts';
 import type { JournalThreadChangeScope } from '../shared/journalThreadChanges.ts';
 import {
@@ -11,6 +12,10 @@ import {
 } from '../shared/journalThread.ts';
 import { savedMomentDatePattern, savedMomentIdPattern } from '../shared/savedMomentState.ts';
 import { listTrash } from './entryBundleLib.ts';
+import {
+  briefClaimsInput, briefSourcesInput, briefTitleInput, hasBriefSources, MAX_THREAD_BRIEFS, openBrief,
+  snapshotBriefSources, storedBrief, summarizeBrief,
+} from './journalBriefLib.ts';
 import {
   ensureLinkableEntryIdentity, findJournalLinkEntry, JournalEntryLinkError,
   readJournalLinkEntry, type JournalLinkEntry,
@@ -34,12 +39,18 @@ const itemInput = z.object({
 }).strict().refine(value => Boolean(value.file || value.entryId) && (!value.momentId || Boolean(value.entryId)));
 const changeBase = z.object({ revision }).strict();
 const existingChange = changeBase.extend({ threadId: uuid });
+const createBriefChange = changeBase.extend({
+  action: z.literal('create-brief'), requestId: uuid, threadId: uuid.optional(), newThreadTitle: title.optional(),
+  title: briefTitleInput, claims: briefClaimsInput, sources: briefSourcesInput,
+});
 const changeSchema = z.discriminatedUnion('action', [
   changeBase.extend({ action: z.literal('create'), title, item: itemInput.optional() }),
   existingChange.extend({ action: z.literal('add'), item: itemInput }),
   existingChange.extend({ action: z.literal('remove'), itemId: uuid }),
   existingChange.extend({ action: z.literal('rename'), title }),
   existingChange.extend({ action: z.literal('delete') }),
+  createBriefChange,
+  existingChange.extend({ action: z.literal('edit-brief'), briefId: uuid, title: briefTitleInput, claims: briefClaimsInput }),
 ]);
 const savedItem = z.object({
   id: uuid,
@@ -50,7 +61,10 @@ const savedItem = z.object({
   month: z.string().regex(monthPattern).nullable(),
   addedAt: timestamp,
 }).strict();
-const savedThread = z.object({ id: uuid, title, updatedAt: timestamp, items: z.array(savedItem).max(MAX_ITEMS) }).strict();
+const savedThread = z.object({
+  id: uuid, title, updatedAt: timestamp, items: z.array(savedItem).max(MAX_ITEMS),
+  briefs: z.array(storedBrief).max(MAX_THREAD_BRIEFS).optional(),
+}).strict();
 const savedFile = z.object({ version: z.literal(1), revision: uuid, threads: z.array(savedThread).max(MAX_THREADS) }).strict();
 type StoredThread = z.infer<typeof savedThread>;
 type StoredItem = z.infer<typeof savedItem>;
@@ -80,8 +94,10 @@ function memberKey(item: { entryId: string; momentId?: string }) {
 function readStore(file = storagePath()): ThreadStore {
   try {
     const { revision, threads } = savedFile.parse(JSON.parse(fs.readFileSync(file, 'utf8')));
+    const briefIds = threads.flatMap(({ briefs }) => briefs?.map(brief => brief.id) ?? []);
     if (new Set(threads.map(thread => thread.id)).size !== threads.length
       || new Set(threads.map(thread => titleKey(thread.title))).size !== threads.length
+      || new Set(briefIds).size !== briefIds.length
       || threads.some(({ items }) => new Set(items.map(item => item.id)).size !== items.length
         || new Set(items.map(memberKey)).size !== items.length)) throw new Error('Invalid thread identities');
     return { revision, threads };
@@ -117,8 +133,8 @@ function sourceTitle(entry: JournalLinkEntry, moment?: ReturnType<typeof openMom
   return moment?.label.trim().slice(0, 240) || entry.title;
 }
 
-function summary({ id, title, updatedAt, items }: StoredThread) {
-  return { id, title, updatedAt, itemCount: items.length };
+function summary({ id, title, updatedAt, items, briefs }: StoredThread) {
+  return { id, title, updatedAt, itemCount: items.length, ...(briefs?.length && { briefCount: briefs.length }) };
 }
 
 function list(store: ThreadStore): JournalThreadList {
@@ -166,7 +182,9 @@ function detail(thread: StoredThread): JournalThread {
   });
   items.sort((a, b) => (b.day ?? b.month ?? '').localeCompare(a.day ?? a.month ?? '')
     || b.addedAt.localeCompare(a.addedAt) || a.title.localeCompare(b.title));
-  return { ...summary(thread), items };
+  const briefs = (thread.briefs ?? []).map(summarizeBrief)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.title.localeCompare(b.title));
+  return { ...summary(thread), items, briefs };
 }
 
 export function listJournalThreads(): JournalThreadList {
@@ -180,6 +198,17 @@ export function openJournalThread(value: unknown): JournalThreadDetail {
   const thread = store.threads.find(row => row.id === id.data);
   if (!thread) throw new JournalThreadError(404, 'This thread was deleted. Refresh the thread list.');
   return { revision: store.revision, thread: detail(thread) };
+}
+
+export function openJournalBrief(threadValue: unknown, briefValue: unknown): JournalBriefDetail {
+  const threadId = uuid.safeParse(threadValue);
+  const briefId = uuid.safeParse(briefValue);
+  if (!threadId.success || !briefId.success) throw new JournalThreadError(400, 'Choose a saved brief from a thread.');
+  const store = readStore();
+  const thread = store.threads.find(row => row.id === threadId.data);
+  const brief = thread?.briefs?.find(row => row.id === briefId.data);
+  if (!brief) throw new JournalThreadError(404, 'This brief is no longer in the thread. Refresh the thread list.');
+  return { revision: store.revision, brief: openBrief(brief) };
 }
 
 /** Resolve recorded membership without loading unrelated thread item sidecars. */
@@ -212,6 +241,61 @@ function checkTitle(threads: StoredThread[], title: string, id?: string) {
   }
 }
 
+function requireRevision(store: ThreadStore, expected: string) {
+  if (store.revision !== expected) throw new JournalThreadError(409, 'Threads changed since you opened them. Refresh and try again.');
+}
+
+function createJournalBrief(change: z.infer<typeof createBriefChange>, store: ThreadStore, file: string): JournalThreadChangeResult {
+  if (Boolean(change.threadId) === Boolean(change.newThreadTitle)) {
+    throw new JournalThreadError(400, 'Choose an existing thread or enter a title for a new one.');
+  }
+  if (change.claims.some(claim => !claim.sourceIds.length) || !hasBriefSources(change.claims, change.sources)) {
+    throw new JournalThreadError(400, 'Choose claims with their cited passages before saving the brief.');
+  }
+  const usedSourceIds = new Set(change.claims.flatMap(claim => claim.sourceIds));
+  const sources = change.sources.filter(source => usedSourceIds.has(source.id));
+  const creationFingerprint = createHash('sha256').update(JSON.stringify({
+    threadId: change.threadId, newThreadTitle: change.newThreadTitle, title: change.title, claims: change.claims,
+    sources: [...sources].sort((a, b) => a.id.localeCompare(b.id)),
+  })).digest('hex');
+  for (const thread of store.threads) {
+    const brief = thread.briefs?.find(row => row.id === change.requestId);
+    if (!brief) continue;
+    if (brief.creationFingerprint !== creationFingerprint) {
+      throw new JournalThreadError(409, 'This save already created a different brief. Open it from the thread or start a new save.');
+    }
+    // A lost response can be retried even if the thread or brief has since been edited.
+    return { ...list(store), thread: detail(thread), briefId: brief.id };
+  }
+
+  requireRevision(store, change.revision);
+  const now = new Date().toISOString();
+  let thread = store.threads.find(row => row.id === change.threadId);
+  if (change.newThreadTitle) {
+    if (store.threads.length >= MAX_THREADS) throw new JournalThreadError(409, `The library can hold up to ${MAX_THREADS} threads.`);
+    checkTitle(store.threads, change.newThreadTitle);
+    thread = { id: randomUUID(), title: change.newThreadTitle, updatedAt: now, items: [] };
+    store.threads.push(thread);
+  }
+  if (!thread) throw new JournalThreadError(404, 'This thread was deleted. Refresh the thread list.');
+  if ((thread.briefs?.length ?? 0) >= MAX_THREAD_BRIEFS) {
+    throw new JournalThreadError(409, `A thread can hold up to ${MAX_THREAD_BRIEFS} briefs. Choose another thread.`);
+  }
+
+  const briefSources = snapshotBriefSources(sources, entry => {
+    const { day, month } = sourceDate(entry);
+    return day ?? month ?? '';
+  });
+  (thread.briefs ??= []).push({
+    id: change.requestId, title: change.title, claims: change.claims, sources: briefSources,
+    createdAt: now, updatedAt: now, creationFingerprint,
+  });
+  thread.updatedAt = now;
+  store.revision = randomUUID();
+  writeStore(file, store);
+  return { ...list(store), thread: detail(thread), briefId: change.requestId };
+}
+
 /** Revision check and atomic replacement happen in one server turn. */
 export function changeJournalThread(value: unknown): JournalThreadChangeResult {
   const parsed = changeSchema.safeParse(value);
@@ -219,7 +303,8 @@ export function changeJournalThread(value: unknown): JournalThreadChangeResult {
   const change = parsed.data;
   const file = storagePath();
   const store = readStore(file);
-  if (store.revision !== change.revision) throw new JournalThreadError(409, 'Threads changed since you opened them. Refresh and try again.');
+  if (change.action === 'create-brief') return createJournalBrief(change, store, file);
+  requireRevision(store, change.revision);
   const now = new Date().toISOString();
   let thread: StoredThread | undefined;
   if (change.action === 'create') {
@@ -233,6 +318,20 @@ export function changeJournalThread(value: unknown): JournalThreadChangeResult {
     if (!thread) throw new JournalThreadError(404, 'This thread was deleted. Refresh the thread list.');
     const unchanged = () => ({ ...list(store), thread: detail(thread!) });
     switch (change.action) {
+      case 'edit-brief': {
+        const brief = thread.briefs?.find(row => row.id === change.briefId);
+        if (!brief) throw new JournalThreadError(404, 'This brief is no longer in the thread. Refresh the thread list.');
+        if (!hasBriefSources(change.claims, brief.sources)) {
+          throw new JournalThreadError(400, 'Choose sources already saved with this brief.');
+        }
+        if (brief.title === change.title && JSON.stringify(brief.claims) === JSON.stringify(change.claims)) {
+          return { ...unchanged(), briefId: brief.id };
+        }
+        brief.title = change.title;
+        brief.claims = change.claims;
+        brief.updatedAt = now;
+        break;
+      }
       case 'rename':
         if (thread.title === change.title) return unchanged();
         checkTitle(store.threads, change.title, thread.id);
@@ -263,5 +362,5 @@ export function changeJournalThread(value: unknown): JournalThreadChangeResult {
   }
   store.revision = randomUUID();
   writeStore(file, store);
-  return { ...list(store), ...(thread && { thread: detail(thread) }) };
+  return { ...list(store), ...(thread && { thread: detail(thread) }), ...(change.action === 'edit-brief' && { briefId: change.briefId }) };
 }

@@ -41,6 +41,7 @@ const listenHost = apiListenHost(config);
 
 const app = express();
 app.post('/notes/may-dos/handoff/receipt', express.json({ limit: '320kb' }));
+app.post('/notes/threads', express.json({ limit: '320kb' }));
 app.use(express.json());
 app.use(
   rateLimit({

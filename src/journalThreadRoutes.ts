@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
 import { JournalEntryLinkError } from './lib/journalEntryLinkLib.ts';
-import { changeJournalThread, JournalThreadError, listJournalThreads, openJournalThread } from './lib/journalThreadLib.ts';
+import { changeJournalThread, JournalThreadError, listJournalThreads, openJournalBrief, openJournalThread } from './lib/journalThreadLib.ts';
 import { SavedMomentError } from './lib/savedMomentLib.ts';
 
 function respond(res: Response, operation: () => unknown) {
@@ -25,6 +25,11 @@ export const journalThreadRoutes = [
     path: '/notes/threads/open',
     method: 'GET',
     handler: (req: Request, res: Response) => respond(res, () => openJournalThread(req.query.id)),
+  },
+  {
+    path: '/notes/threads/brief',
+    method: 'GET',
+    handler: (req: Request, res: Response) => respond(res, () => openJournalBrief(req.query.threadId, req.query.briefId)),
   },
   {
     path: '/notes/threads',

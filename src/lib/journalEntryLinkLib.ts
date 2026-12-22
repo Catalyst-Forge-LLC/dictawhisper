@@ -68,6 +68,14 @@ export function findJournalLinkEntry(entryId: string, fallbackFile?: string) {
   return entry;
 }
 
+export function assertLegacyJournalLinkWritable(file: string) {
+  try { assertEntryWritable(file); }
+  catch { throw new JournalEntryLinkError(409, 'This recording is moving. Try again when it finishes.'); }
+  if (isWorkingStage(activity.find(file)?.stage || 'ready')) {
+    throw new JournalEntryLinkError(409, 'This recording is processing. Try again when it finishes.');
+  }
+}
+
 /** Assign a stable identity only for an explicit link action. */
 export function ensureLinkableEntryIdentity(entry: JournalLinkEntry): string {
   journal();
@@ -83,11 +91,7 @@ export function ensureLinkableEntryIdentity(entry: JournalLinkEntry): string {
     }
     if (!indexed) indexSidecar(file);
   } else {
-    try { assertEntryWritable(file); }
-    catch { throw new JournalEntryLinkError(409, 'This recording is moving. Try again when it finishes.'); }
-    if (isWorkingStage(activity.find(file)?.stage || 'ready')) {
-      throw new JournalEntryLinkError(409, 'This recording is processing. Try again when it finishes.');
-    }
+    assertLegacyJournalLinkWritable(file);
     ensureEntryId(json);
     writeEntryJson(file, JSON.stringify(json, null, 2));
     indexSidecar(file);
