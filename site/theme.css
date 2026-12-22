@@ -36,7 +36,13 @@
  * and the header, page titles, posts and docs pick up the same material.
  * FilePress ships this sheet as theme: 'stage'. See docs/BOLD.md in the FilePress repo.
  */
-html { color-scheme: light; }
+html {
+	color-scheme: light;
+	/* Engine tokens follow the stage tokens. */
+	--accent: var(--link); --accent-strong: var(--ink); --accent-wash: var(--wash);
+	--surface: var(--bg); --ink-faint: var(--ink-soft);
+	--font-sans: var(--font-body); --font-serif: var(--font-body);
+}
 html body {
 	background: var(--bg);
 	color: var(--ink);
@@ -122,6 +128,9 @@ main.wrap > .hero:has(.hero-lede) { padding: 2rem max(var(--gutter), calc((100% 
 .post-title a { color: var(--ink); }
 :is(.post-card .excerpt, .meta, .byline) { color: var(--ink-soft); font-size: 1rem; }
 .post-card { border-color: var(--rule); }
+:is(.eyebrow, .read-more, .pager, .post-nav-label, .count, .topic-posts .date) { font-family: var(--font-body); font-size: 1rem; letter-spacing: 0; text-transform: none; }
+.tag-list :is(a, .tag) { padding: 0.2rem 0.8rem; font-family: var(--font-body); font-size: 0.95rem; letter-spacing: 0; text-transform: none; }
+:is(.post-header, .page-header) .tag-list a { border-color: currentColor; }
 
 /* Wide screens: headings hang in a left column and the reading sits beside them. */
 @media (min-width: 68rem) {
