@@ -53,6 +53,7 @@ import { journalThreadRoutes } from './journalThreadRoutes.ts';
 import { mayDoWorklistRoutes } from './mayDoWorklistRoutes.ts';
 import { mayDoGroupRoutes } from './mayDoGroupRoutes.ts';
 import { mayDoHandoffRoutes } from './mayDoHandoffRoutes.ts';
+import { mayDoHandoffHistoryRoutes } from './mayDoHandoffHistoryRoutes.ts';
 import { FollowUpError, prepareFollowUpUpload, resolveFollowUpTarget } from './lib/followUpLib.ts';
 
 const upload = multer({
@@ -97,6 +98,7 @@ export const apiRoutes = [
   ...mayDoWorklistRoutes,
   ...mayDoGroupRoutes,
   ...mayDoHandoffRoutes,
+  ...mayDoHandoffHistoryRoutes,
   ...cleanupPreviewRoutes,
   { path: '/notes/moments', method: 'GET', handler: momentHandler((req) => listMoments(req.query)) },
   { path: '/notes/moments/open', method: 'GET', handler: momentHandler((req) => ({ moment: openMoment(req.query) })) },

@@ -7,6 +7,7 @@ import { isSkippedWatchPath } from './fileSettleLib.ts';
 import { mayDoDuplicateScore, mayDoSummary, validMayDos, type MayDoFilter } from './mayDoLib.ts';
 import { dayOf, knownRecordingDay } from './journalQueryLib.ts';
 import type { JournalReviewRange } from '../shared/journalReview.ts';
+import type { MayDoHandoffChange } from '../shared/mayDoHandoffHistory.ts';
 import { readableParagraphs } from '../shared/readableParagraphs.ts';
 import type { PassageSource, SearchEvidence } from '../shared/passageReference.ts';
 import type { MayDoStatus, TranscriptionDocument } from '../types/transcription.ts';
@@ -839,6 +840,26 @@ export class JournalIndex {
   mayDoWorkEntry(file: string) {
     return this.db.prepare(`SELECT entry_id AS entryId, mtime_ms AS mtime FROM notes WHERE json_file = ? AND folder <> 'trash'`)
       .get(file) as { entryId: string; mtime: number } | undefined;
+  }
+
+  mayDoHistoryStatuses(entryIds: string[]) {
+    return this.db.prepare(`SELECT n.entry_id AS entryId, json_extract(a.value, '$.id') AS id,
+        json_extract(a.value, '$.status') AS status
+      ${INDEXED_MAY_DO} AND n.entry_id IN (SELECT value FROM json_each(?))
+      GROUP BY n.entry_id, json_extract(a.value, '$.id') HAVING COUNT(*) = 1`)
+      .all(JSON.stringify(entryIds)) as Array<{ entryId: string; id: string; status: MayDoStatus }>;
+  }
+
+  mayDoHistoryPage<T>(rows: T[], filters: { destination?: string; state?: MayDoHandoffChange },
+    ledgerRevision: string, limit: number, next?: string) {
+    const key = createHash('sha256').update(JSON.stringify({ kind: 'maydo-history', filters })).digest('hex');
+    const cursor = next ? this.decodeCursor(next) : null;
+    if (cursor && cursor.key !== key) throw new EntryCursorError('invalid_cursor');
+    const revision = `${this.meta('notes_revision') || '0'}:${ledgerRevision}`;
+    if (cursor && cursor.revision !== revision) throw new EntryCursorError('cursor_expired');
+    const offset = cursor?.offset || 0;
+    return { rows: rows.slice(offset, offset + limit),
+      nextCursor: offset + limit < rows.length ? this.encodeCursor({ key, revision, offset: offset + limit }) : null };
   }
 
   mayDoWorkPage(options: MayDoWorkPageOptions) {

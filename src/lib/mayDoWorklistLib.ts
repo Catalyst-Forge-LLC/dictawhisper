@@ -133,6 +133,15 @@ export function resolveMayDoWorkItem(identity: MayDoWorkIdentity): MayDoWorkItem
   return resolved && project(resolved.entry, resolved.action);
 }
 
+export function resolveMayDoWorkItems(identities: MayDoWorkIdentity[]): (MayDoWorkItem | null)[] {
+  const index = journal();
+  const cache = new Map<string, WorkEntry | null>();
+  return identities.map(identity => {
+    const resolved = resolveAction(index, identity, cache);
+    return resolved && project(resolved.entry, resolved.action);
+  });
+}
+
 export function listMayDoWorklist(options: MayDoWorkPageOptions): MayDoWorklistPage {
   const index = journal();
   const { rows, status, total, counts, nextCursor } = index.mayDoWorkPage(options);
