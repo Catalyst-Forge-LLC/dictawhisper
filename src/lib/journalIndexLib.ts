@@ -1463,6 +1463,7 @@ export function readSidecarRow(jsonFile: string): (NoteRow & { passage_hash: str
   const cleaned = String(json.cleanedTranscription || '').trim();
   const raw = String(json.text || '').trim();
   const { readable, pending } = readableSearchContent(json as TranscriptionDocument);
+  const pendingText = pending.map(row => row.text);
   const source = readable || raw;
   const audioError = json.audioError ? String(json.audioError) : null;
   const moments = validSavedMoments(json.savedMoments).filter((row) => row.reference.entryId === json.entryId);
@@ -1479,7 +1480,7 @@ export function readSidecarRow(jsonFile: string): (NoteRow & { passage_hash: str
   const basename = path.basename(resolved);
   const day = typeof json.recordedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(json.recordedDate) ? json.recordedDate : dayOf(resolved, basename.replace(/\.json$/i, ''), mtimeMs);
   const starred = json.starred === true || json.starred === 1 ? 1 : 0;
-  const indexedReadable = [readable, ...pending].filter(Boolean).join('\n\n');
+  const indexedReadable = [readable, ...pendingText].filter(Boolean).join('\n\n');
   const textHash = createHash('sha1').update(`${indexedReadable}\0${raw}\0${tags.join(',')}\0${starred}`).digest('hex');
   return {
     entry_id: String(json.entryId || ''),
@@ -1503,7 +1504,7 @@ export function readSidecarRow(jsonFile: string): (NoteRow & { passage_hash: str
     mtime_ms: mtimeMs,
     text_hash: textHash,
     passage_hash: passageSourceFingerprint(json as TranscriptionDocument),
-    body: pending.length ? [source, ...pending].filter(Boolean).join('\n\n') : source,
+    body: pendingText.length ? [source, ...pendingText].filter(Boolean).join('\n\n') : source,
     raw,
   };
 }
@@ -1689,11 +1690,11 @@ function lexicalEvidenceFinder(plan: LexicalQueryPlan, filenameFallback = false)
       }
       // A retained edit can be found for review without claiming a current cue or time.
       if (json.transcriptCorrections?.length) {
-        for (const text of readableSearchContent(json).pending) {
+        for (const { id, text } of readableSearchContent(json).pending) {
           const span = lexicalSpan(text, groups);
           if (!span || span.end - span.start > MAX_PASSAGE_QUOTE) continue;
           const { from, to } = passageQuoteRange(text, span.start, span.end);
-          return { kind: 'correction', quote: text.slice(from, to) };
+          return { kind: 'correction', correctionId: id, quote: text.slice(from, to) };
         }
       }
     } catch {

@@ -1,6 +1,8 @@
 import type { Request, Response } from 'express';
 import { JournalEntryLinkError } from './lib/journalEntryLinkLib.ts';
-import { removeTranscriptCorrection, saveTranscriptCorrection, TranscriptCorrectionError } from './lib/transcriptCorrectionLib.ts';
+import {
+  reapplyTranscriptCorrection, removeTranscriptCorrection, saveTranscriptCorrection, TranscriptCorrectionError, undoReappliedTranscriptCorrection,
+} from './lib/transcriptCorrectionLib.ts';
 
 function respond(operation: (body: unknown) => unknown) {
   return (req: Request, res: Response) => {
@@ -18,4 +20,6 @@ function respond(operation: (body: unknown) => unknown) {
 export const transcriptCorrectionRoutes = [
   { path: '/notes/transcript-corrections', method: 'POST', handler: respond(saveTranscriptCorrection) },
   { path: '/notes/transcript-corrections/remove', method: 'POST', handler: respond(removeTranscriptCorrection) },
+  { path: '/notes/transcript-corrections/reapply', method: 'POST', handler: respond(reapplyTranscriptCorrection) },
+  { path: '/notes/transcript-corrections/undo-reapply', method: 'POST', handler: respond(undoReappliedTranscriptCorrection) },
 ];

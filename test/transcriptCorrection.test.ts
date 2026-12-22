@@ -27,7 +27,7 @@ const { AudioRescueService } = await import('../src/lib/audioRescueService.ts');
 const { withEntryOperation } = await import('../src/lib/entryOperationLib.ts');
 const { JournalIndex, setJournalIndex } = await import('../src/lib/journalIndexLib.ts');
 const { passageRevisionsFor, passagesForSource } = await import('../src/lib/passageEvidenceLib.ts');
-const { removeTranscriptCorrection, saveTranscriptCorrection } = await import('../src/lib/transcriptCorrectionLib.ts');
+const { reapplyTranscriptCorrection, removeTranscriptCorrection, saveTranscriptCorrection } = await import('../src/lib/transcriptCorrectionLib.ts');
 const { cleanTranscription } = await import('../src/lib/transcriptionLib.ts');
 const { transcriptCorrectionProjection } = await import('../src/shared/passageReference.ts');
 
@@ -72,11 +72,10 @@ function fixture(t: TestContext, readable = true) {
       expectedRevision: current.transcriptCorrectionsRevision || '', replacement: corrected,
     };
   };
-  return { root, file, audio, read, request };
+  return { root, file, audio, index, read, request };
 }
 
-test('correction routes save a verified passage, reject stale writes, and remove only the known edit', async (t) => {
-  const { file, audio, read, request } = fixture(t);
+async function correctionHttp(t: TestContext) {
   const app = express();
   app.use(express.json());
   for (const route of apiRoutes.filter(route => route.path.startsWith('/notes/transcript-corrections'))) {
@@ -89,9 +88,14 @@ test('correction routes save a verified passage, reject stale writes, and remove
     return new Promise<void>(resolve => server.close(() => resolve()));
   });
   const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/notes/transcript-corrections';
-  const submit = (body: unknown, suffix = '') => fetch(url + suffix, {
+  return (body: unknown, suffix = '') => fetch(url + suffix, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
+}
+
+test('correction routes save a verified passage, reject stale writes, and remove only the known edit', async (t) => {
+  const { file, audio, read, request } = fixture(t);
+  const submit = await correctionHttp(t);
   const before = read();
   const edit = request('readable');
   const stale = await submit({ ...edit, transcriptRevision: 'f'.repeat(64) });
@@ -119,6 +123,97 @@ test('correction routes save a verified passage, reject stale writes, and remove
   assert.deepEqual(read().transcriptCorrections, []);
   assert.notEqual(read().transcriptCorrectionsRevision, result.revision);
   assert.equal(passagesForSource(read(), 'readable')[0].text, original);
+});
+
+test('reapply pins the selected repeated passage and Undo restores the earlier saved edit', async (t) => {
+  const { file, audio, index, read, request } = fixture(t);
+  const submit = await correctionHttp(t);
+  const saved = saveTranscriptCorrection(request('readable'));
+  const previous = saved.correction!;
+  const repeat = 'The parcel goes to the recipient after inspection.';
+  const revised = `Stamp the envelope in pencil.\n\n${repeat}\n\n${repeat}`;
+  fs.writeFileSync(file, JSON.stringify({ ...read(), cleanedTranscription: revised }));
+  const unrelated = saveTranscriptCorrection({ ...request('readable'), cueIndex: 0, replacement: 'Stamp the envelope in ink.' });
+  const before = read();
+  const projected = passagesForSource(before, 'readable');
+  assert.deepEqual(projected.map(cue => cue.text), ['Stamp the envelope in ink.', repeat, repeat]);
+  assert.equal(transcriptCorrectionProjection(before).corrections.find(row => row.id === previous.id)?.state, 'needs_review');
+  const { readable: transcriptRevision, audioRevision } = passageRevisionsFor(file, before);
+  const replacement = 'The parcel goes to Myra after inspection.';
+  const body = { file, id: previous.id, cueIndex: 2, expectedRevision: unrelated.revision, transcriptRevision, audioRevision, replacement };
+
+  for (const [overrides, code] of [
+    [{ expectedRevision: saved.revision }, 'stale_corrections'],
+    [{ cueIndex: 9 }, 'stale_passage'],
+    [{ transcriptRevision: 'f'.repeat(64) }, 'stale_passage'],
+    [{ audioRevision: null }, 'stale_passage'],
+    [{ id: unrelated.correction!.id }, 'correction_not_pending'],
+  ] as const) {
+    const response = await submit({ ...body, ...overrides }, '/reapply');
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, code);
+    assert.deepEqual(read(), before);
+  }
+  const locked = await withEntryOperation([file], () => submit(body, '/reapply'));
+  assert.equal(locked.status, 409);
+  assert.equal((await locked.json()).code, 'entry_busy');
+
+  const response = await submit(body, '/reapply');
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.canUndoReapply, true);
+  assert.equal(result.correction.id, previous.id);
+  assert.equal(result.correction.createdAt, previous.createdAt);
+  assert.deepEqual(result.corrections, [
+    { id: unrelated.correction!.id, state: 'applied', cueIndex: 0 },
+    { id: previous.id, state: 'applied', cueIndex: 2 },
+  ]);
+  const reapplied = read();
+  assert.deepEqual(passagesForSource(reapplied, 'readable').map(cue => cue.text), ['Stamp the envelope in ink.', repeat, replacement]);
+  assert.equal(reapplied.cleanedTranscription, before.cleanedTranscription);
+  assert.equal(reapplied.text, before.text);
+  assert.deepEqual(reapplied.segments, before.segments);
+  assert.equal(fs.readFileSync(audio, 'utf8'), 'synthetic audio identity');
+  const match = index.searchPage({ query: 'Myra' }).items[0]?.evidence;
+  assert.ok(match?.kind === 'passage' && match.reference.cueIndex === 2 && match.reference.quote === replacement);
+  assert.equal((await submit(body, '/reapply')).status, 409);
+
+  const undo = { file, id: previous.id, expectedRevision: result.revision };
+  const undone = await submit(undo, '/undo-reapply');
+  assert.equal(undone.status, 200);
+  const restored = await undone.json();
+  assert.equal(restored.canUndoReapply, false);
+  assert.deepEqual(read().transcriptCorrections, before.transcriptCorrections);
+  assert.deepEqual(restored.corrections, [
+    { id: previous.id, state: 'needs_review', cueIndex: null },
+    { id: unrelated.correction!.id, state: 'applied', cueIndex: 0 },
+  ]);
+  assert.deepEqual(index.searchPage({ query: 'Myra' }).items[0]?.evidence, { kind: 'correction', correctionId: previous.id, quote: 'Myra' });
+  assert.equal((await submit(undo, '/undo-reapply')).status, 409);
+});
+
+test('reapplied wording follows a uniquely grounded reflow and the original stays intact on raw-only notes', (t) => {
+  const { file, read, request } = fixture(t, false);
+  const first = saveTranscriptCorrection(request());
+  const newText = 'The parcel goes to the recipient after inspection.';
+  const before = { ...read(), text: newText, segments: [cue(newText)] };
+  fs.writeFileSync(file, JSON.stringify(before));
+  const revisions = passageRevisionsFor(file, before);
+  const result = reapplyTranscriptCorrection({
+    file, id: first.correction!.id, expectedRevision: first.revision, cueIndex: 0,
+    transcriptRevision: revisions.readable, audioRevision: revisions.audioRevision,
+    replacement: 'The parcel goes to Myra after inspection.',
+  });
+  assert.equal(result.corrections[0].state, 'applied');
+  const reapplied = read();
+  assert.equal(passagesForSource(reapplied, 'original')[0].text, newText);
+  assert.equal(passagesForSource(reapplied, 'readable')[0].text, 'The parcel goes to Myra after inspection.');
+
+  const reflow = { ...reapplied, cleanedTranscription: 'Once it is sorted, the parcel goes to the recipient after inspection.' };
+  assert.equal(passagesForSource(reflow, 'readable')[0].text, 'Once it is sorted, the parcel goes to Myra after inspection.');
+  const changed = { ...reflow, cleanedTranscription: 'Arrange delivery before the office shuts.' };
+  assert.equal(transcriptCorrectionProjection(changed).corrections[0].state, 'needs_review');
+  assert.equal(passagesForSource(changed, 'readable')[0].text, 'Arrange delivery before the office shuts.');
 });
 
 test('forced audio processing, candidate acceptance and restore preserve the human overlay', async (t) => {

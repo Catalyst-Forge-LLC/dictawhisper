@@ -11,6 +11,8 @@ export function preserveHumanEdits(output: TranscriptionDocument, initial: Trans
   else output.transcriptCorrections = fresh.transcriptCorrections;
   if (fresh.transcriptCorrectionsRevision === undefined) delete output.transcriptCorrectionsRevision;
   else output.transcriptCorrectionsRevision = fresh.transcriptCorrectionsRevision;
+  if (fresh.transcriptCorrectionReapplyUndo === undefined) delete output.transcriptCorrectionReapplyUndo;
+  else output.transcriptCorrectionReapplyUndo = fresh.transcriptCorrectionReapplyUndo;
   if (fresh.followUp === undefined) delete output.followUp;
   else output.followUp = fresh.followUp;
   output.displayTitle = fresh.displayTitle;

@@ -68,6 +68,7 @@ export type TranscriptionDocument = {
   savedMoments?: import('../shared/savedMomentState.ts').SavedMoment[];
   transcriptCorrections?: import('../shared/transcriptCorrections.ts').TranscriptCorrection[];
   transcriptCorrectionsRevision?: string;
+  transcriptCorrectionReapplyUndo?: import('../shared/transcriptCorrections.ts').TranscriptCorrectionReapplyUndo;
   recordedDate?: string;
   recordedAt?: string;
   recordedAtSource?: string;

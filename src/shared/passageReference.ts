@@ -23,7 +23,7 @@ export type PassageReference = {
 export type SearchEvidence =
   | { kind: 'passage'; reference: PassageReference; match?: 'meaning' }
   | { kind: 'passage'; reference: PassageReference; match: 'my-words'; highlights: Array<{ from: number; to: number }> }
-  | { kind: 'correction'; quote: string }
+  | { kind: 'correction'; correctionId: string; quote: string }
   | { kind: 'title' | 'filename' | 'tags' | 'distributed' };
 
 export type PassageRevisions = {

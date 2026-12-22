@@ -30,12 +30,15 @@ export function passagesForSource(json: TranscriptionDocument, source: PassageSo
   return readablePassageProjection(json).passages;
 }
 
-export function readableSearchContent(json: TranscriptionDocument): { readable: string; pending: string[] } {
+export function readableSearchContent(json: TranscriptionDocument): { readable: string; pending: { id: string; text: string }[] } {
   const cleaned = String(json.cleanedTranscription || '').trim();
   if (!json.transcriptCorrections?.length) return { readable: cleaned, pending: [] };
   const projection = readablePassageProjection(json);
   const review = new Set(projection.corrections.filter(row => row.state === 'needs_review').map(row => row.id));
-  const pending = json.transcriptCorrections.filter(row => row && review.has(row.id)).map(row => row.after.trim()).filter(Boolean);
+  const pending = json.transcriptCorrections.flatMap(row => {
+    const text = row && review.has(row.id) && row.after.trim();
+    return text ? [{ id: row.id, text }] : [];
+  });
   const readable = projection.corrections.some(row => row.state !== 'needs_review')
     ? projection.passages.map(passage => typeof passage.text === 'string' ? passage.text.trim() : '').filter(Boolean).join('\n\n')
     : cleaned;

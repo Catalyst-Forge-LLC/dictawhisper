@@ -8,6 +8,14 @@ const MATCH_CONTEXT = 32;
 const TIMING_TOLERANCE_SECONDS = 2;
 const WORD = /[\p{L}\p{M}\p{N}\p{Pc}]/u;
 
+type ConfirmedCorrectionPlacement = {
+  cueIndex: number;
+  text: string;
+  replacement: string;
+  previous: string | null;
+  next: string | null;
+};
+
 export type TranscriptCorrection = {
   id: string;
   source: PassageSource;
@@ -18,6 +26,13 @@ export type TranscriptCorrection = {
   start: number | null;
   end: number | null;
   createdAt: string;
+  placement?: ConfirmedCorrectionPlacement;
+};
+
+export type TranscriptCorrectionReapplyUndo = {
+  revision: string;
+  index: number;
+  previous: TranscriptCorrection;
 };
 
 export type TranscriptCorrectionState = {
@@ -89,6 +104,20 @@ type CueView = { text: string; spans: Span[] };
 type Match = { start: number; end: number; first: Span; last: Span; score: number };
 
 function canonical(text: string) { return text.replace(/\s+/gu, ' '); }
+
+function adjacentContext(cue: PlaybackCue | undefined, preceding: boolean) {
+  if (!cue || typeof cue.text !== 'string') return null;
+  const text = cue.text.trim();
+  return JSON.stringify([finiteTime(cue.start), finiteTime(cue.end), preceding ? text.slice(-CONTEXT_SIZE) : text.slice(0, CONTEXT_SIZE)]);
+}
+
+/** Preserve the user's exact placement while the reviewed cue and surrounding context still match. */
+export function confirmedCorrectionPlacement(passages: PlaybackCue[], cueIndex: number, replacement: string): ConfirmedCorrectionPlacement {
+  return {
+    cueIndex, text: passages[cueIndex].text, replacement,
+    previous: adjacentContext(passages[cueIndex - 1], true), next: adjacentContext(passages[cueIndex + 1], false),
+  };
+}
 
 /** Join neighboring cues with the same normalized separator as within a cue. */
 function readableView(passages: PlaybackCue[]): CueView {
@@ -202,6 +231,23 @@ function covers(outer: Match, inner: Match) {
   return outer.start <= inner.start && outer.end >= inner.end && outer.score >= inner.score;
 }
 
+function applyConfirmedPlacement(view: CueView, passages: PlaybackCue[], correction: TranscriptCorrection): number | null {
+  const placement = correction.placement;
+  if (!placement || !Number.isSafeInteger(placement.cueIndex) || placement.cueIndex < 0
+    || typeof placement.replacement !== 'string' || !placement.replacement.trim()
+    || placement.replacement.length > MAX_TRANSCRIPT_CORRECTION_TEXT) return null;
+  const { cueIndex } = placement;
+  const index = view.spans[cueIndex]?.index;
+  if (index === undefined) return null;
+  const cue = passages[index];
+  const previous = passages[view.spans[cueIndex - 1]?.index ?? -1];
+  const next = passages[view.spans[cueIndex + 1]?.index ?? -1];
+  if (cue.text !== placement.text || finiteTime(cue.start) !== correction.start || finiteTime(cue.end) !== correction.end
+    || adjacentContext(previous, true) !== placement.previous || adjacentContext(next, false) !== placement.next) return null;
+  passages[index] = { ...cue, text: placement.replacement };
+  return index;
+}
+
 /** Project human edits in order, with no mutation of the model's saved passages. */
 export function projectTranscriptCorrections(base: PlaybackCue[], saved?: TranscriptCorrection[]) {
   const corrections: TranscriptCorrectionState[] = [];
@@ -210,6 +256,12 @@ export function projectTranscriptCorrections(base: PlaybackCue[], saved?: Transc
   let view = readableView(passages);
   for (const correction of saved) {
     if (!usableCorrection(correction)) continue;
+    const placed = applyConfirmedPlacement(view, passages, correction);
+    if (placed !== null) {
+      view = readableView(passages);
+      corrections.push({ id: correction.id, state: 'applied', cueIndex: placed });
+      continue;
+    }
     const original = locate(view, passages, correction, canonical(correction.before));
     const corrected = locate(view, passages, correction, canonical(correction.after));
     const before = original.match;

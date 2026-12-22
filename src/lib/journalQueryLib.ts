@@ -136,7 +136,7 @@ export function loadJournalNotes(roots: string[]): JournalNote[] {
           basename,
           tags,
           preview: previewOf(source),
-          searchBody: [source, ...pending].filter(Boolean).join('\n\n'),
+          searchBody: [source, ...pending.map(row => row.text)].filter(Boolean).join('\n\n'),
           searchRaw: raw,
           cleaned,
           raw,

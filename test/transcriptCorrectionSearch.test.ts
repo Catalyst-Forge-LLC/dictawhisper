@@ -62,7 +62,7 @@ test('human corrections update word search and timed evidence while keeping Orig
   const changed = { ...reflowed, cleanedTranscription: 'The hardware was requested after the inspection.' };
   write(changed);
   const retained = find('nickelplate')[0];
-  assert.deepEqual(retained?.evidence, { kind: 'correction', quote: 'nickelplate' });
+  assert.deepEqual(retained?.evidence, { kind: 'correction', correctionId: 'fixture-correction', quote: 'nickelplate' });
   assert.equal(retained.cue, null);
   assert.ok(!semanticChunksFor(changed).some(chunk => chunk.text.includes('nickelplate')));
 
