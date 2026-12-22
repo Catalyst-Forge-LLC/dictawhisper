@@ -1,37 +1,28 @@
 /* DictaWhisper docs — same shell as ollanet / LocalBerth, site parchment tokens. */
 
+@font-face { font-family: 'Jost'; src: url('/fonts/jost.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Jost'; src: url('/fonts/jost-italic.woff2') format('woff2'); font-weight: 100 900; font-style: italic; font-display: swap; }
+
+
 :root {
-	--docs-bg: #f5f2ea;
-	--docs-surface: #fffcf6;
-	--docs-ink: #1a1714;
-	--docs-ink-soft: #4a433a;
-	--docs-ink-faint: #7a7166;
-	--docs-rule: #e2d8c8;
-	--docs-accent: #3a4a7c;
-	--docs-accent-strong: #c45c2a;
+	--docs-stage: #1b2850;
+	--docs-stage-ink: #f2e8d0;
+	--docs-code: #1b2850;
+	--docs-code-ink: #f2e8d0;
+	--docs-bg: #fbf7ec;
+	--docs-surface: #ffffff;
+	--docs-ink: #1b2850;
+	--docs-ink-soft: #34406a;
+	--docs-ink-faint: #4c5880;
+	--docs-rule: #ddd1b3;
+	--docs-accent: #a63313;
+	--docs-accent-strong: #1b2850;
 	--docs-sidebar-w: 15.5rem;
 	--docs-toc-w: 12rem;
-	--docs-font: 'DM Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--docs-display: 'Jost', Futura, 'Century Gothic', sans-serif;
+	--docs-font: 'Jost', Futura, 'Century Gothic', sans-serif;
 	--docs-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 	--docs-radius: 10px;
-}
-
-@font-face {
-	font-family: 'DM Sans';
-	font-style: normal;
-	font-weight: 400 700;
-	font-display: swap;
-	src: url('https://cdn.jsdelivr.net/fontsource/fonts/dm-sans:vf@latest/latin-wght-normal.woff2')
-		format('woff2-variations');
-}
-
-@font-face {
-	font-family: 'IBM Plex Mono';
-	font-style: normal;
-	font-weight: 400 600;
-	font-display: swap;
-	src: url('https://cdn.jsdelivr.net/fontsource/fonts/ibm-plex-mono@latest/latin-400-normal.woff2')
-		format('woff2');
 }
 
 *,
@@ -377,4 +368,31 @@ a:hover {
 	.docs-main {
 		padding: 1.25rem 1rem 2.5rem;
 	}
+}
+
+/* Stage skin: the header carries the site's material. The reading page stays quiet. */
+.docs-top { background: var(--docs-stage); color: var(--docs-stage-ink); border: 0; backdrop-filter: none; min-height: 3.25rem; }
+.docs-brand, .docs-brand span, .docs-top-links a, .docs-top-links a:hover { color: inherit; }
+.docs-brand { font-family: var(--docs-display); font-size: 1.35rem; }
+.docs-brand span { font-weight: 400; }
+.docs-top-links { font-size: 1rem; }
+.docs-top-links a:hover { text-decoration: underline; text-underline-offset: 0.3em; }
+.docs-nav-section h2, .docs-toc h2 { font-size: 0.95rem; letter-spacing: 0; text-transform: none; }
+.docs-nav-section a { font-size: 1rem; }
+.docs-toc, .docs-toc .toc-h3 { font-size: 0.92rem; }
+.docs-article > h1 { font-size: clamp(2.4rem, 5vw, 3.6rem); line-height: 1.04; letter-spacing: -0.02em; text-wrap: balance; }
+.docs-article h2 { font-family: var(--docs-display); font-size: 1.75rem; line-height: 1.15; }
+.docs-article h3 { font-family: var(--docs-font); font-size: 1.15rem; }
+.docs-article pre { background: var(--docs-code); color: var(--docs-code-ink); font-size: 0.95rem; }
+.docs-pager .label { font-size: 0.9rem; letter-spacing: 0; text-transform: none; }
+:is(a, button):focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+.docs-article { overflow-wrap: anywhere; }
+.docs-article table { display: block; overflow-x: auto; overflow-wrap: normal; }
+@media (max-width: 760px) {
+	.docs-top { flex-wrap: wrap; gap: 0.25rem 0.9rem; }
+	.docs-top-links { margin-left: 0; gap: 0.9rem; }
+	.docs-top-links a[href='/docs/install'] { display: none; }
+	.docs-article :not(pre) > code { overflow-wrap: anywhere; }
+	.docs-pager { flex-wrap: wrap; }
+	.docs-article td > code { overflow-wrap: normal; }
 }

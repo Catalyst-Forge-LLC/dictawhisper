@@ -4,8 +4,27 @@ description: "Record or import voice notes, then find, read, and replay them in 
 order: 1
 ---
 
-<section class="value-hero" aria-label="DictaWhisper overview"><div class="value-intro"><div class="value-headline"><p class="value-kind">Local web app for voice notes</p><h1 class="hero-phrased"><span class="hero-phrase">A searchable voice journal</span> <span class="hero-phrase">on your computer.</span></h1></div><div class="value-pitch"><p class="value-lede">Record or import voice notes, then find, read, and replay them in a searchable journal. DictaWhisper transcribes on your computer, keeps the recording beside its transcript, and offers optional cleanup and suggested actions you can review.</p><div class="cta-row"><a class="cta cta-primary" href="/install">Set up DictaWhisper</a><a class="cta cta-secondary" href="#note-example">See raw speech become a note</a></div><p class="value-limit">Requires local setup, including Node and the selected transcription engine’s Python runtime. The exercised path is Windows with an NVIDIA GPU. Cleanup and search may use another host if you configure one.</p></div></div>
-<figure class="value-proof worked-example" id="note-example" tabindex="-1">
+<section class="stage" data-scene="tidy" aria-label="DictaWhisper overview">
+<img class="rec" src="/art/recorder.webp" alt="" width="333" height="550">
+<div class="casing">
+<h1>A searchable voice journal on your computer.</h1>
+<p class="lede">Record or import voice notes, then find, read, and replay them in a searchable journal. DictaWhisper transcribes on your computer and keeps the recording beside its transcript.</p>
+<div class="window" aria-live="polite">
+<p data-when="tidy">For the garden, I think we should move the tomatoes to the south bed. It gets sun in the afternoon.</p>
+<p data-when="raw" hidden>Um, for the garden, I think we should move the tomatoes to the south bed. Yeah, that’s the bit that gets sun in the afternoon.</p>
+<p class="file" data-when="tidy">Tagged garden and tomatoes, saved in walk-note.json</p>
+<p class="file" data-when="raw" hidden>Transcribed from walk-note.webm</p>
+</div>
+<div class="keys">
+<button type="button" data-set="raw" aria-pressed="false">Raw words</button>
+<button type="button" data-set="tidy" aria-pressed="true">Tidied</button>
+<a class="cta" href="/install">Set up DictaWhisper</a>
+</div>
+<p class="note">Requires local setup, including Node and the selected transcription engine’s Python runtime. The exercised path is Windows with an NVIDIA GPU. Cleanup and search may use another host if you configure one.</p>
+</div>
+</section>
+
+<figure class="worked-example" id="note-example" tabindex="-1">
 <figcaption>Keep the thought without replaying the whole walk</figcaption>
 <p class="example-context">Fictional recording and cleanup. Both versions belong to the same note; the audio remains available when you need to check what was said.</p>
 <section class="example-step" aria-labelledby="example-step-1">
@@ -25,7 +44,7 @@ order: 1
 </section>
 <p class="value-note">Illustrative text, not a transcription-quality benchmark. If cleanup is unavailable, the raw transcript remains useful; check important details against the recording.</p>
 <p class="example-links"><a href="#where-the-files-live">See where the audio and notes live</a></p>
-</figure></section>
+</figure>
 
 ## Read the note beside your library
 
@@ -96,3 +115,5 @@ Ready signal: doctor exits 0, or only warnings remain. Then open [http://localho
 </div>
 
 Built by [Catalyst Forge LLC](https://www.catalystforge.com).
+
+<script src="/scene.js" defer></script>

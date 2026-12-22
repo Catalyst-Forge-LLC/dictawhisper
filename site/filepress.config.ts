@@ -9,14 +9,14 @@ export default defineFilepressConfig({
 	lede: "Local web app for voice notes",
 	url: 'https://dictawhisper.com',
 	author: 'Catalyst Forge LLC',
-	logo: '/logo.png',
+	logo: null,
+	ogImage: '/og.png',
 	homePage: 'about',
 	topics: [
 		{ label: 'Guides', tag: 'guides' },
 		{ label: 'Release notes', tag: 'releases' }
 	],
 	nav: [
-		{ label: 'Home', href: '/' },
 		{ label: 'Docs', href: '/docs' },
 		{ label: 'Posts', href: '/writing' },
 		{ label: 'Install', href: '/install' },
