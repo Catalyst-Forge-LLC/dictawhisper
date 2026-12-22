@@ -396,3 +396,10 @@ a:hover {
 	.docs-pager { flex-wrap: wrap; }
 	.docs-article td > code { overflow-wrap: normal; }
 }
+
+/* Phones: commands wrap instead of running off the screen, and wide tables keep readable columns. */
+@media (max-width: 40rem) {
+	.docs-article pre, .docs-article pre code { font-size: 0.9375rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+	.docs-article pre { padding: 1rem; tab-size: 2; }
+	.docs-article table:has(tr > :nth-child(4)) :is(th, td) { min-width: 8.5rem; }
+}

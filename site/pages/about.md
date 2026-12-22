@@ -4,21 +4,32 @@ description: "Record or import voice notes, then find, read, and replay them in 
 order: 1
 ---
 
-<section class="stage" data-scene="tidy" aria-label="DictaWhisper overview">
+<section class="stage" data-demo="case=garden view=tidy" aria-label="DictaWhisper overview">
 <img class="rec" src="/art/recorder.webp" alt="" width="333" height="550">
 <div class="casing">
 <h1>A searchable voice journal on your computer.</h1>
 <p class="lede">Record or import voice notes, then find, read, and replay them in a searchable journal. DictaWhisper transcribes on your computer and keeps the recording beside its transcript.</p>
-<div class="window" aria-live="polite">
-<p data-when="tidy">For the garden, I think we should move the tomatoes to the south bed. It gets sun in the afternoon.</p>
-<p data-when="raw" hidden>Um, for the garden, I think we should move the tomatoes to the south bed. Yeah, that’s the bit that gets sun in the afternoon.</p>
-<p class="file" data-when="tidy">Tagged garden and tomatoes, saved in walk-note.json</p>
-<p class="file" data-when="raw" hidden>Transcribed from walk-note.webm</p>
-</div>
-<div class="keys">
-<button type="button" data-set="raw" aria-pressed="false">Raw words</button>
-<button type="button" data-set="tidy" aria-pressed="true">Tidied</button>
 <a class="cta" href="/install">Set up DictaWhisper</a>
+<div class="player">
+<label class="picker">Play <select data-pick="case"><option value="garden">A garden idea</option><option value="recipe">A family recipe</option><option value="client">After a client call</option></select></label>
+<div class="window" aria-live="polite">
+<p data-show="case=garden view=tidy">For the garden, I think we should move the tomatoes to the south bed. It gets sun in the afternoon.</p>
+<p data-show="case=garden view=raw" hidden>Um, for the garden, I think we should move the tomatoes to the south bed. Yeah, that’s the bit that gets sun in the afternoon.</p>
+<p class="file" data-show="case=garden view=tidy">Tagged garden and tomatoes, saved in walk-note.json</p>
+<p class="file" data-show="case=garden view=raw" hidden>Transcribed from walk-note.webm</p>
+<p data-show="case=recipe view=tidy" hidden>Nana says the secret is cold butter. Don’t knead it too long.</p>
+<p data-show="case=recipe view=raw" hidden>Okay so, um, Nana says the secret is, like, cold butter. And you don’t, you don’t knead it too long. Cold butter. That’s the thing.</p>
+<p class="file" data-show="case=recipe view=tidy" hidden>Tagged recipes and Nana, saved in nana-scones.json</p>
+<p class="file" data-show="case=recipe view=raw" hidden>Transcribed from nana-scones.webm</p>
+<p data-show="case=client view=tidy" hidden>The client wants the Friday walkthrough moved to ten, not nine. Bring the printed drawings.</p>
+<p data-show="case=client view=raw" hidden>Right, so the, the client wants the Friday walkthrough moved to, uh, to ten. And bring the printed drawings. Ten, not nine.</p>
+<p class="file" data-show="case=client view=tidy" hidden>Tagged client and Friday, saved in client-call.json</p>
+<p class="file" data-show="case=client view=raw" hidden>Transcribed from client-call.webm</p>
+</div>
+<div class="keys" role="group" aria-label="Transcript">
+<button type="button" data-set="view=raw" aria-pressed="false">Raw words</button>
+<button type="button" data-set="view=tidy" aria-pressed="true">Tidied</button>
+</div>
 </div>
 <p class="note">Requires local setup, including Node and the selected transcription engine’s Python runtime. The exercised path is Windows with an NVIDIA GPU. Cleanup and search may use another host if you configure one.</p>
 </div>
@@ -114,6 +125,6 @@ Ready signal: doctor exits 0, or only warnings remain. Then open [http://localho
   <a class="cta cta-secondary" href="/writing">Read the posts</a>
 </div>
 
-Built by [Catalyst Forge LLC](https://www.catalystforge.com).
+Built by [Catalyst Forge LLC](https://catalystforge.com/tools/).
 
-<script src="/scene.js" defer></script>
+<script src="/demo.js" defer></script>

@@ -180,6 +180,47 @@ main.wrap > .home-with-rail:has(.stage) { display: block !important; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { transition: none !important; animation: none !important; } }
 
+/* Demo controls. A picker chooses the example and a switch changes its state. Both sit on the
+ * demo they control, and neither is shaped like the main button. */
+.stage .demo-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.5rem; }
+.stage .picker { display: inline-flex; align-items: center; gap: 0.6rem; font-size: 1.0625rem; font-weight: 600; }
+.stage .picker select {
+	min-height: 48px; max-width: 100%; padding: 0 2.5rem 0 0.9rem; border: 2px solid currentColor; border-radius: var(--cta-radius, 6px);
+	background: transparent linear-gradient(45deg, transparent 50%, currentColor 50% 60%, transparent 60%) no-repeat right 1.25rem center / 0.5rem 0.4rem;
+	background-image: linear-gradient(45deg, transparent 50%, currentColor 0), linear-gradient(-45deg, transparent 50%, currentColor 0);
+	background-position: right 1.4rem top 53%, right 1rem top 53%; background-size: 0.42rem 0.42rem; background-repeat: no-repeat;
+	color: inherit; font: inherit; cursor: pointer; -webkit-appearance: none; appearance: none;
+}
+.stage .picker option { background: #fff; color: #111; }
+.stage .switch { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 4px; border-radius: calc(var(--cta-radius, 6px) + 4px); background: var(--switch, rgba(0, 0, 0, 0.24)); }
+.stage .switch button { min-height: 44px; padding: 0.3rem 1.1rem; border: 0; border-radius: var(--cta-radius, 6px); background: transparent; color: var(--switch-ink, inherit); font-size: 1.0625rem; font-weight: 600; line-height: 1.15; }
+.stage .switch button[aria-pressed='true'] { background: var(--switch-on, #fff); color: var(--switch-on-ink, #111); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
+
+/* xFacts labels keep the width of a label. */
+.home-with-rail:has(.stage) > .xfacts-rail { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 24rem)) !important; }
+
+/* Phones: one row of navigation, tables that keep readable columns, labels you swipe through. */
+@media (max-width: 40rem) {
+	.site-header .wrap { padding-block: 0.8rem 0.5rem; }
+	.site-nav { gap: 0 1.1rem; font-size: 1rem; }
+	.site-nav .nav-github .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+	.site-nav .nav-github { min-width: 32px; justify-content: flex-start; }
+	.site-footer .wrap, .site-footer .footer-end { display: flex; flex-direction: column; align-items: flex-start; gap: 0.25rem; }
+	.site-footer :is(.footer-links, .footer-collections) { flex-wrap: wrap; gap: 0 1.25rem; justify-content: flex-start; }
+	.stage .demo-bar { align-items: stretch; }
+	.stage .demo-bar > * { flex: 1 1 100%; }
+	.stage .picker select { flex: 1; min-width: 0; }
+	.stage .switch { width: 100%; }
+	.prose pre, .prose pre code { font-size: 0.9375rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+	.prose pre { padding: 1rem; tab-size: 2; }
+	.prose :is(th, td) { padding-right: 1rem; }
+	.prose table:has(tr > :nth-child(4)) { display: block; overflow-x: auto; }
+	.prose table:has(tr > :nth-child(4)) :is(th, td) { min-width: 8.5rem; }
+	.prose table:has(tr > :nth-child(4)) :is(th, td):first-child { min-width: 7rem; }
+	.home-with-rail:has(.stage) > .xfacts-rail:has(> :nth-child(2)) { display: flex !important; flex-flow: row nowrap !important; gap: 0.9rem; width: 100% !important; padding: 0 var(--gutter) 1rem; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding: var(--gutter); }
+	.home-with-rail:has(.stage) > .xfacts-rail:has(> :nth-child(2)) > * { flex: 0 0 min(19rem, 84vw); scroll-snap-align: start; }
+}
+
 /* ---- This site only ---- */
 html body { font-size: 1.1875rem; }
 .stage, .static-page:not(.home-page) > .page-header, .post-header, main.wrap > .hero:has(.hero-lede) { background: radial-gradient(circle, #15203f 0 4.2px, transparent 5px) 0 0 / 22px 22px, #2d3f70 !important; }
@@ -195,6 +236,8 @@ html body { font-size: 1.1875rem; }
 .stage .keys > * { flex: 1 1 8rem; min-height: 64px; border: 0; border-radius: 7px; font-size: 1.25rem; font-weight: 600; }
 .stage .keys button { background: #efe5cb; color: #1b2850; box-shadow: inset 0 2px 0 #fffdf6, 0 5px 0 #a89974; }
 .stage .keys button[aria-pressed='true'] { background: #2d3f70; color: #fff; box-shadow: inset 0 4px 7px rgba(8, 14, 34, 0.65); transform: translateY(3px); }
-.stage .keys .cta { flex-grow: 1.5; box-shadow: inset 0 2px 0 #e2714f, 0 5px 0 #6f1e08; }
+.stage .cta { align-self: flex-start; box-shadow: inset 0 2px 0 #e2714f, 0 5px 0 #6f1e08; }
+.stage .player { display: flex; flex-direction: column; gap: 0.875rem; padding: clamp(14px, 1.6vw, 22px); border-radius: 18px; background: #cdbf9a; box-shadow: inset 0 3px 6px rgba(70, 56, 20, 0.45); }
+.stage .player select { flex: 1; background-color: #f5ecd6; }
 .stage .casing .note { font-size: 1.0625rem; }
-@media (max-width: 62rem) { .stage { min-height: 0; } .stage .rec { width: 230px; margin: 0 auto; } }
+@media (max-width: 62rem) { .stage { min-height: 0; } .stage .rec { width: 150px; margin: 0 auto; } .stage { gap: 1.25rem; padding-top: 1.25rem !important; } .stage .casing { padding: 22px 18px; gap: 1.25rem; } .stage .window { min-height: 15.5rem; padding: 1.2rem; } .stage .window p { font-size: 1.375rem; } .stage .window .file { font-size: 1.0625rem; } }
