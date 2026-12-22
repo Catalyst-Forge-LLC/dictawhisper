@@ -1027,6 +1027,11 @@
     return applyNote(data);
   }
 
+  function correctionChanged(event) {
+    applyNote(event.detail);
+    scheduleFilter(searchKey);
+  }
+
   async function openEntry(selection, { kind = 'push', focus = false, keepFocus = false, cue } = {}) {
     const intent = typeof selection === 'string' ? { file: selection } : selection;
     const jsonFile = intent.file;
@@ -1070,7 +1075,7 @@
     passageRequest = null;
     if (reference) showRaw = { ...showRaw, [jsonFile]: reference.source === 'original' };
     const targetReader = { ...session.reader(jsonFile) };
-    if (jump || intent.moment) targetReader.tab = 'transcript';
+    if (jump || intent.moment || hit?.evidence?.kind === 'correction') targetReader.tab = 'transcript';
     else if (intent.tab) targetReader.tab = intent.tab;
     else if (kind !== 'none' && libraryView === 'maydos') targetReader.tab = 'maydos';
     readerState = targetReader; restoringReader = true;
@@ -1695,6 +1700,7 @@
               {#if selectedNote.transcriptionJson?._pending && selectedActivity}<PendingEntry item={selectedActivity} savedTime={readerState.time} on:time={event=>onAudioTime(selectedNote,event.detail)} />
               {:else}{#key selectedFile}
                 <NoteCard transcription={selectedNote} variant="detail" activityItem={selectedActivity} expanded={true} selected={true} query={searchQuery} {selectedTags} showRaw={Boolean(showRaw[selectedFile])} busy={!connected || Boolean(noteBusy[selectedFile]) || Boolean(selectedNote?.transcriptionJson?._pending)} detailTab={readerState.tab} savedTime={readerState.time} on:tab={onReaderTab} saveDisplayTitle={saveTitle} {landCue} {passageRequest} {saveMoment} {connected} saveMayDoStatus={setMayDoStatus} extractMayDos={extractNoteMayDos} on:configurecleanup={() => dispatch('configurecleanup')} askEnabled={connected} on:ask={askRecording}
+            refreshTranscript={() => hydrateNote(selectedFile)} on:correctionchanged={correctionChanged}
                               on:toggle={(event) => openEntry(event.detail)}
             on:chapterpassage={event => openEntry(event.detail, { focus: true })}
             on:source={openRelatedSource}

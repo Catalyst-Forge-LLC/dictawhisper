@@ -14,6 +14,8 @@ File paths are resolved against configured roots, including existing parent real
 | GET | `/notes/years`, `/notes/tags`, `/notes/stats` | Date/tag counts and derived index/embedding coverage. |
 | GET | `/note?file=` | Full sidecar; `download=1` exports JSON. |
 | POST | `/note` | `{file,displayTitle?,starred?,tags?,expectedTags?,mayDo?:{id,status,expectedStatus?}}`. Title changes do not rename audio. Conditional Undo rejects newer tags/status decisions. |
+| POST | `/notes/transcript-corrections` | `{file,source,cueIndex,transcriptRevision,audioRevision?,expectedRevision,replacement}` saves a human correction to the reviewed passage. The current revision and cue are checked before writing. |
+| POST | `/notes/transcript-corrections/remove` | `{file,id,expectedRevision}` removes a saved correction with revision checking. |
 | GET | `/audio?file=` | Allowlisted audio; `download=1` downloads it. Reading remains possible when audio is missing. |
 | POST | `/audio` | Multipart `file`/`audio`, optional `clipName`, `uploadId`. 202 acknowledges saved audio and Activity identity; does not mean transcription finished. |
 | GET | `/audio/upload?uploadId=`, `/audio/capabilities` | Recover an upload receipt; supported formats/size capabilities. |
@@ -57,3 +59,9 @@ Handoff history is stored in `.dictawhisper/maydo-handoff-history.json` beside t
 API clients retain `mayDoCount` and numeric `skipped` compatibility. Summaries also expose `mayDoTotalCount`, `mayDoStatusCounts`, and `skipReasons`. `POST /tools/may-dos/backfill` accepts `action: start | stop | resume | retry_failed`, plus `id` for stale-job protection; Start accepts `year` and `refresh`. `GET /notes/may-dos/capabilities` reports configuration availability without calling the model.
 
 Activity history is stored in `.dictawhisper/activity.json` beneath the configured index directory. Backfill scope and acknowledged outcomes persist separately in `.dictawhisper/maydo-job.json`. Results remain in entry sidecars. After a restart, unfinished jobs are interrupted and require explicit Resume.
+
+## Transcript corrections
+
+Use the source, current `passageContext` revisions, and the passage’s zero-based cue number from the reader. `expectedRevision` is the sidecar’s `transcriptCorrectionsRevision`, or `""` for its first edit. `replacement` is the full corrected passage. The response includes the current `note`, the new `revision`, the saved `correction` when applicable, and placement status for the saved edits. Revision or audio conflicts return 409 with a recovery message.
+
+The sidecar’s model transcript remains available as Original. DictaWhisper projects corrections onto Readable when their wording and context can be placed safely. Word search can also return retained corrections awaiting review as `evidence.kind: "correction"`. This result opens the recording for review. Playable passage evidence always uses current transcript and audio revisions.

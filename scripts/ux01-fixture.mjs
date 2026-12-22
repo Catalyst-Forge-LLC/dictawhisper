@@ -35,10 +35,11 @@ const personalFixture = process.env.DICTA_FIXTURE_PERSONAL === '1';
 const reviewFixture = process.env.DICTA_FIXTURE_REVIEW === '1';
 const changeFixture = process.env.DICTA_FIXTURE_CHANGES === '1';
 const mayDoWorklistFixture = process.env.DICTA_FIXTURE_MAYDO_WORKLIST === '1';
+const correctionFixture = process.env.DICTA_FIXTURE_CORRECTIONS === '1';
 const threadFixture = changeFixture || process.env.DICTA_FIXTURE_THREADS === '1';
 const meaningFixture = answerFixture || cleanupPreviewFixture || continuityFixture || reviewFixture || changeFixture || process.env.DICTA_FIXTURE_MEANING === '1';
-const smallFixture = meaningFixture || personalFixture || threadFixture || mayDoWorklistFixture;
-const momentFixture = meaningFixture || threadFixture || mayDoWorklistFixture || process.env.DICTA_FIXTURE_MOMENTS === '1';
+const smallFixture = meaningFixture || personalFixture || threadFixture || mayDoWorklistFixture || correctionFixture;
+const momentFixture = meaningFixture || threadFixture || mayDoWorklistFixture || correctionFixture || process.env.DICTA_FIXTURE_MOMENTS === '1';
 config.watch.roots=[root]; config.watch.browserDropFolder=path.join(root,'captures');
 config.journal.search='lex';config.journal.index=path.join(root,'journal.sqlite');config.http.tailscale=false;config.http.port=17778;
 config.queues.transcription.active=false; config.queues.processing.active=false;
@@ -254,6 +255,16 @@ for (const i of smallFixture ? [191, 194, 197] : Array.from({ length: 200 }, (_,
     json.mayDos = [{ id: `fixture-action-${i}`, title, sourceQuote, status, start, end: start + 6 }];
     json.mayDoExtraction = { version: 1, sourceKind: 'original', sourceHash: mayDoSourceHash(json.text) };
   }
+  if (correctionFixture && i === 191) {
+    json.displayTitle = 'Bracket check';
+    json.segments = [
+      { text: 'I checked the garage shelf.', start: 0, end: 3 },
+      { text: 'Order the coper mounting bracket from the supplier.', start: 6, end: 12 },
+    ].map(cue => ({ ...cue, words: cue.text.split(' ').map((word, n) => ({ word, start: cue.start + n * 0.25, end: cue.start + (n + 1) * 0.25 })) }));
+    json.text = json.segments.map(cue => cue.text).join('\n\n');
+    delete json.cleanedTranscription;
+    delete json.playbackCues;
+  }
   if (i === 193 && process.env.DICTA_FIXTURE_PARAGRAPHS === '1') {
     const sentences = Array.from({length:26}, (_,n) => `Planning step ${n+1} is to review the kitchen measurements before ordering materials.`);
     json.text = json.cleanedTranscription = sentences.join(' ');
@@ -385,6 +396,7 @@ if (smallFixture) {
     || (threadFixture && ['/notes/related', '/notes/threads', '/notes/threads/open'].includes(route.path))
     || (changeFixture && route.path === '/notes/threads/changes')
     || (mayDoWorklistFixture && ['/notes/may-dos/worklist', '/notes/may-dos/duplicates', '/notes/may-dos/group', '/notes/may-dos/source', '/notes/may-dos/handoff', '/notes/may-dos/handoff/history', '/notes/may-dos/handoff/receipt'].includes(route.path))
+    || (correctionFixture && route.path.startsWith('/notes/transcript-corrections'))
     || (continuityFixture && ['/notes/chapters', '/notes/follow-up'].includes(route.path))
     || (cleanupPreviewFixture && route.path.startsWith('/notes/cleanup-preview')))) {
     app[route.method.toLowerCase()](route.path, route.handler);
@@ -416,7 +428,7 @@ app.get('/note', (req, res) => {
 app.post('/note', (req, res) => {
   const note = notes.get(req.body.file);
   if (!note) return res.status(404).json({ error: 'Fixture entry unavailable' });
-  if (mayDoWorklistFixture) note.transcriptionJson = JSON.parse(fs.readFileSync(note.jsonFile, 'utf8'));
+  if (mayDoWorklistFixture || correctionFixture) note.transcriptionJson = JSON.parse(fs.readFileSync(note.jsonFile, 'utf8'));
   if (typeof req.body.displayTitle === 'string') { if (req.body.displayTitle.trim().length > 160) return res.status(400).json({ error: 'Display title too long' }); note.transcriptionJson.displayTitle = req.body.displayTitle.trim(); }
   if (typeof req.body.starred === 'boolean') note.transcriptionJson.starred = req.body.starred;
   if (req.body.mayDo) {
@@ -428,6 +440,20 @@ app.post('/note', (req, res) => {
   fs.writeFileSync(note.jsonFile, JSON.stringify(note.transcriptionJson)); index.upsertSidecar(note.jsonFile);
   res.json(note);
 });
+if (correctionFixture) {
+  app.post('/__fixture/correction-cleanup', (req, res) => {
+    const mode = req.body.mode;
+    if (!['reflow', 'paraphrase'].includes(mode)) return res.sendStatus(400);
+    const file = [...notes.keys()].find(name => name.endsWith('Fixture 191.json'));
+    const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+    json.cleanedTranscription = mode === 'reflow'
+      ? 'Order the coper mounting bracket from the supplier after checking the garage shelf.'
+      : 'Ask the store for the hardware after inspecting the garage.';
+    fs.writeFileSync(file, JSON.stringify(json));
+    emitTranscription(null, file);
+    res.json({ ok: true });
+  });
+}
 const wav = Buffer.alloc(44 + 8000 * 2 * 90);
 wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
 wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
